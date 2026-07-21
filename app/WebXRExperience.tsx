@@ -24,6 +24,7 @@ type MatchRow = {
 type TimelineItem = {
   provider_team_id: string | null;
   provider_player_id: string | null;
+  provider_related_player_id: string | null;
   minute: number | null;
   second: number | null;
   item_type: string | null;
@@ -38,6 +39,7 @@ type LineupPlayer = {
   player_name: string;
   jersey_number: number | null;
   formation_position: number | null;
+  is_starter: boolean | null;
 };
 
 const supabase = createClient(
@@ -58,9 +60,17 @@ function createPitch() {
   const group = new THREE.Group();
   group.name = "pitch";
 
+  const turfMaterial = new THREE.MeshStandardMaterial({ color: 0x0b7545, roughness: 0.78, metalness: 0.02 });
+  new THREE.TextureLoader().load("/assets/grass-field-texture.png", (texture) => {
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(2.4, 1.5);
+    turfMaterial.map = texture;
+    turfMaterial.needsUpdate = true;
+  });
   const base = new THREE.Mesh(
     new THREE.BoxGeometry(1.18, 0.045, 0.74),
-    new THREE.MeshStandardMaterial({ color: 0x063f2b, roughness: 0.72, metalness: 0.04 }),
+    turfMaterial,
   );
   base.receiveShadow = true;
   group.add(base);
@@ -131,21 +141,37 @@ function createPitch() {
 
   const scoreCanvas = document.createElement("canvas");
   scoreCanvas.width = 1024;
-  scoreCanvas.height = 256;
+  scoreCanvas.height = 640;
   const scoreTexture = new THREE.CanvasTexture(scoreCanvas);
   scoreTexture.colorSpace = THREE.SRGBColorSpace;
   const scoreBoard = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.72, 0.18),
+    new THREE.PlaneGeometry(1.04, 0.65),
     new THREE.MeshBasicMaterial({ map: scoreTexture, transparent: true, side: THREE.DoubleSide }),
   );
-  scoreBoard.position.set(0, 0.25, -0.44);
-  scoreBoard.rotation.x = -0.12;
+  scoreBoard.position.set(0, 0.42, -0.52);
+  scoreBoard.rotation.x = -0.04;
   group.add(scoreBoard);
+
+  const substitutionCanvas = document.createElement("canvas");
+  substitutionCanvas.width = 1024;
+  substitutionCanvas.height = 360;
+  const substitutionTexture = new THREE.CanvasTexture(substitutionCanvas);
+  substitutionTexture.colorSpace = THREE.SRGBColorSpace;
+  const substitutionCard = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.64, 0.225),
+    new THREE.MeshBasicMaterial({ map: substitutionTexture, transparent: true, side: THREE.DoubleSide }),
+  );
+  substitutionCard.position.set(0, 0.30, 0.48);
+  substitutionCard.visible = false;
+  group.add(substitutionCard);
 
   group.userData.players = playerMeshes;
   group.userData.ball = ball;
   group.userData.scoreCanvas = scoreCanvas;
   group.userData.scoreTexture = scoreTexture;
+  group.userData.substitutionCanvas = substitutionCanvas;
+  group.userData.substitutionTexture = substitutionTexture;
+  group.userData.substitutionCard = substitutionCard;
 
   const goalMaterial = new THREE.MeshBasicMaterial({ color: 0xbaffdf, wireframe: true });
   [-0.61, 0.61].forEach((x) => {
@@ -178,14 +204,13 @@ export function WebXRExperience() {
     const loadPlayback = async (fixtureID: string) => {
       const [{ data: timeline }, { data: lineups }] = await Promise.all([
         supabase.from("football_match_timeline_items")
-          .select("provider_team_id,provider_player_id,minute,second,item_type,title,detail,result,sort_order")
+          .select("provider_team_id,provider_player_id,provider_related_player_id,minute,second,item_type,title,detail,result,sort_order")
           .eq("provider_fixture_id", fixtureID)
           .order("minute", { ascending: true })
           .order("sort_order", { ascending: true }),
         supabase.from("football_match_lineups")
-          .select("provider_team_id,provider_player_id,player_name,jersey_number,formation_position")
+          .select("provider_team_id,provider_player_id,player_name,jersey_number,formation_position,is_starter")
           .eq("provider_fixture_id", fixtureID)
-          .eq("is_starter", true)
           .order("formation_position", { ascending: true }),
       ]);
       if (!active) return;
@@ -312,6 +337,8 @@ export function WebXRExperience() {
     let previewAngle = 0;
     const playbackStartedAt = performance.now() / 1000;
     let lastScoreSignature = "";
+    let lastPlaybackEventSignature = "";
+    let substitutionVisibleUntil = 0;
 
     const eventText = (event?: TimelineItem) =>
       [event?.item_type, event?.title, event?.detail].filter(Boolean).join(" ").toUpperCase();
@@ -331,7 +358,7 @@ export function WebXRExperience() {
       return new THREE.Vector3(x, 0.052, z);
     };
 
-    const drawScoreboard = (matchData: MatchRow | null, clock: string, event?: TimelineItem) => {
+    const drawScoreboard = (matchData: MatchRow | null, clock: string, event: TimelineItem | undefined, matchMinute: number) => {
       const canvas = pitch.userData.scoreCanvas as HTMLCanvasElement;
       const texture = pitch.userData.scoreTexture as THREE.CanvasTexture;
       const ctx = canvas.getContext("2d");
@@ -342,26 +369,131 @@ export function WebXRExperience() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "rgba(3, 15, 10, 0.94)";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = "#25f3a4";
+      ctx.fillStyle = "#00dcff";
       ctx.fillRect(0, 0, canvas.width, 8);
       ctx.textBaseline = "middle";
       ctx.fillStyle = "#ecfff7";
-      ctx.font = "700 72px Arial";
+      ctx.font = "800 30px Arial";
       ctx.textAlign = "left";
-      ctx.fillText(matchData?.home_code ?? "CAS", 58, 102);
-      ctx.textAlign = "right";
-      ctx.fillText(matchData?.away_code ?? "FOR", 966, 102);
+      ctx.fillText("MATCH CONTROL", 54, 54);
+      ctx.fillStyle = "#7f9c91";
+      ctx.font = "600 18px Arial";
+      ctx.fillText(matchData?.status?.toUpperCase() ?? "PLAYBACK", 54, 88);
+
+      ctx.fillStyle = "#0d082a";
+      ctx.fillRect(370, 24, 284, 100);
+      ctx.fillStyle = "#f2fff9";
       ctx.textAlign = "center";
-      ctx.font = "700 92px Arial";
-      ctx.fillText(`${matchData?.home_score ?? 0}  ×  ${matchData?.away_score ?? 0}`, 512, 98);
-      ctx.fillStyle = "#25f3a4";
-      ctx.font = "600 31px Arial";
-      ctx.fillText(clock, 512, 177);
+      ctx.font = "800 48px monospace";
+      ctx.fillText(clock, 512, 76);
+
+      const teamCard = (x: number, code: string, name: string, score: number, accent: string) => {
+        ctx.fillStyle = "rgba(11, 32, 37, .92)";
+        ctx.fillRect(x, 145, 430, 112);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, 145, 430, 5);
+        ctx.textAlign = "left";
+        ctx.font = "800 34px Arial";
+        ctx.fillText(code, x + 25, 190);
+        ctx.fillStyle = "#8ba69c";
+        ctx.font = "600 17px Arial";
+        ctx.fillText(name.toUpperCase().slice(0, 24), x + 25, 227);
+        ctx.fillStyle = accent;
+        ctx.textAlign = "right";
+        ctx.font = "900 68px Arial";
+        ctx.fillText(String(score), x + 396, 203);
+      };
+      teamCard(54, matchData?.home_code ?? "CAS", matchData?.home_name ?? "Casa", matchData?.home_score ?? 0, "#65c9ff");
+      teamCard(540, matchData?.away_code ?? "FOR", matchData?.away_name ?? "Fora", matchData?.away_score ?? 0, "#ffc945");
+
+      const visible = timelineRef.current.filter((item) => (item.minute ?? 999) <= matchMinute);
+      const homeEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_home_team_id).length;
+      const awayEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_away_team_id).length;
+      const shots = visible.filter((item) => /SHOT|ATTEMPT|GOAL|SAVE/.test(eventText(item)));
+      const cards = visible.filter((item) => /CARD/.test(eventText(item)));
+      const substitutions = visible.filter((item) => /SUBSTIT/.test(eventText(item)));
+      const statPanel = (x: number, title: string, value: string, accent: string) => {
+        ctx.fillStyle = "rgba(9, 27, 31, .88)";
+        ctx.fillRect(x, 286, 278, 116);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, 286, 278, 4);
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#89a79b";
+        ctx.font = "700 18px Arial";
+        ctx.fillText(title, x + 20, 325);
+        ctx.fillStyle = "#ecfff7";
+        ctx.font = "800 34px monospace";
+        ctx.fillText(value, x + 20, 369);
+      };
+      statPanel(54, "MATCH PULSE", `${homeEvents} : ${awayEvents}`, "#65c9ff");
+      statPanel(373, "SHOT PROFILE", String(shots.length), "#ffc945");
+      statPanel(692, "DISCIPLINE / SUBS", `${cards.length} / ${substitutions.length}`, "#ff6d72");
+
+      ctx.fillStyle = "rgba(9, 27, 31, .94)";
+      ctx.fillRect(54, 430, 916, 156);
+      ctx.fillStyle = "#00dcff";
+      ctx.fillRect(54, 430, 916, 4);
+      ctx.textAlign = "left";
       ctx.fillStyle = "#89a79b";
-      ctx.font = "500 22px Arial";
+      ctx.font = "700 18px Arial";
+      ctx.fillText("LIVE TIMELINE", 78, 471);
+      ctx.fillStyle = "#ecfff7";
+      ctx.font = "800 25px Arial";
       const label = eventText(event).slice(0, 62) || matchData?.status || "PLAYBACK";
-      ctx.fillText(label, 512, 224);
+      ctx.fillText(label, 78, 519);
+      ctx.fillStyle = "#25f3a4";
+      ctx.font = "600 19px Arial";
+      ctx.fillText(`${event?.minute ?? 0}'  •  SPORTMONKS / SUPABASE`, 78, 558);
       texture.needsUpdate = true;
+    };
+
+    const showSubstitution = (event: TimelineItem, nowSeconds: number) => {
+      const card = pitch.userData.substitutionCard as THREE.Mesh;
+      const canvas = pitch.userData.substitutionCanvas as HTMLCanvasElement;
+      const texture = pitch.userData.substitutionTexture as THREE.CanvasTexture;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const byID = (id: string | null) => lineupRef.current.find((player) => player.provider_player_id === id);
+      const incoming = byID(event.provider_player_id);
+      const outgoing = byID(event.provider_related_player_id);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "rgba(3, 14, 17, .96)";
+      ctx.fillRect(0, 0, 1024, 360);
+      ctx.fillStyle = "#25f3a4";
+      ctx.fillRect(0, 0, 1024, 9);
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#fff";
+      ctx.font = "800 38px Arial";
+      ctx.fillText(`SUBSTITUTION  ${event.minute ?? 0}'`, 48, 55);
+      ctx.fillStyle = "#ff554f";
+      ctx.font = "900 30px Arial";
+      ctx.fillText("OUT", 58, 122);
+      ctx.fillStyle = "#43ff88";
+      ctx.fillText("IN", 590, 122);
+      ctx.fillStyle = "rgba(255,255,255,.06)";
+      ctx.fillRect(48, 150, 410, 145);
+      ctx.fillRect(566, 150, 410, 145);
+      ctx.fillStyle = "#ff554f";
+      ctx.font = "900 34px Arial";
+      ctx.fillText(`#${outgoing?.jersey_number ?? "–"}`, 72, 190);
+      ctx.fillStyle = "#fff";
+      ctx.font = "800 25px Arial";
+      ctx.fillText((outgoing?.player_name ?? "PLAYER OUT").toUpperCase().slice(0, 24), 72, 245);
+      ctx.fillStyle = "#43ff88";
+      ctx.font = "900 34px Arial";
+      ctx.fillText(`#${incoming?.jersey_number ?? "–"}`, 590, 190);
+      ctx.fillStyle = "#fff";
+      ctx.font = "800 25px Arial";
+      ctx.fillText((incoming?.player_name ?? "PLAYER IN").toUpperCase().slice(0, 24), 590, 245);
+      ctx.fillStyle = "#ffc945";
+      ctx.font = "900 72px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("→", 512, 225);
+      texture.needsUpdate = true;
+      card.visible = true;
+      card.scale.setScalar(0.2);
+      substitutionVisibleUntil = nowSeconds + 3.2;
     };
 
     const updatePlayback = (nowSeconds: number) => {
@@ -388,9 +520,11 @@ export function WebXRExperience() {
       const players = pitch.userData.players as THREE.Mesh[];
       const homePlayers = lineupRef.current
         .filter((player) => player.provider_team_id === matchData?.provider_home_team_id)
+        .filter((player) => player.is_starter)
         .sort((a, b) => (a.formation_position ?? 99) - (b.formation_position ?? 99));
       const awayPlayers = lineupRef.current
         .filter((player) => player.provider_team_id === matchData?.provider_away_team_id)
+        .filter((player) => player.is_starter)
         .sort((a, b) => (a.formation_position ?? 99) - (b.formation_position ?? 99));
       const orderedLineup = [...homePlayers, ...awayPlayers];
       const activePlayerID = progress < 0.55 ? current?.provider_player_id : next?.provider_player_id;
@@ -410,7 +544,18 @@ export function WebXRExperience() {
 
       const seconds = Math.floor((matchMinute % 1) * 60);
       const clock = `${Math.floor(matchMinute).toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
-      drawScoreboard(matchData, clock, current);
+      drawScoreboard(matchData, clock, current, matchMinute);
+
+      const currentSignature = current ? `${current.minute}-${current.sort_order}-${current.provider_player_id}-${eventText(current)}` : "";
+      if (currentSignature && currentSignature !== lastPlaybackEventSignature) {
+        lastPlaybackEventSignature = currentSignature;
+        if (/SUBSTIT/.test(eventText(current))) showSubstitution(current, nowSeconds);
+      }
+      const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
+      if (substitutionCard.visible) {
+        substitutionCard.scale.lerp(new THREE.Vector3(1, 1, 1), 0.12);
+        if (nowSeconds > substitutionVisibleUntil) substitutionCard.visible = false;
+      }
     };
 
     const controller = renderer.xr.getController(0);
