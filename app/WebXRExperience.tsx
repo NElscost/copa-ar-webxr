@@ -2,8 +2,28 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { createClient } from "@supabase/supabase-js";
 
 type XRStatus = "checking" | "ready" | "unsupported" | "active";
+type MatchRow = {
+  provider_fixture_id: string | null;
+  status: string | null;
+  status_code: string | null;
+  minute: number | null;
+  clock: string | null;
+  home_name: string | null;
+  away_name: string | null;
+  home_code: string | null;
+  away_code: string | null;
+  home_score: number;
+  away_score: number;
+  last_synced_at: string | null;
+};
+
+const supabase = createClient(
+  "https://toactyrgynlxrbthcayy.supabase.co",
+  "sb_publishable_tvmqwTEdG5Xifc4XPWZVHg_1V05AZVQ",
+);
 
 function addLine(parent: THREE.Object3D, width: number, depth: number, x: number, z: number) {
   const line = new THREE.Mesh(
@@ -95,10 +115,67 @@ function createPitch() {
 export function WebXRExperience() {
   const mountRef = useRef<HTMLDivElement>(null);
   const startARRef = useRef<() => void>(() => undefined);
-  const resetRef = useRef<() => void>(() => undefined);
   const [status, setStatus] = useState<XRStatus>("checking");
   const [message, setMessage] = useState("Verificando os recursos WebXR…");
   const [placed, setPlaced] = useState(false);
+  const [match, setMatch] = useState<MatchRow | null>(null);
+  const [dataStatus, setDataStatus] = useState("CONECTANDO AO SUPABASE");
+
+  useEffect(() => {
+    let active = true;
+
+    const fetchLatest = async () => {
+      const { data, error } = await supabase
+        .from("football_matches")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,home_score,away_score,last_synced_at")
+        .order("last_synced_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!active) return;
+      if (error) {
+        console.error(error);
+        setDataStatus("SUPABASE INDISPONÍVEL");
+      } else if (data) {
+        setMatch(data as MatchRow);
+        setDataStatus("DADOS AO VIVO");
+      } else {
+        setDataStatus("AGUARDANDO PARTIDA");
+      }
+    };
+
+    const syncAndFetch = async () => {
+      const { error } = await supabase.functions.invoke("sync-sportmonks-live", {
+        body: { mode: "latest", includeProfile: "safe" },
+      });
+      if (error) console.warn("A sincronização remota não respondeu; lendo o último snapshot.", error);
+      await fetchLatest();
+    };
+
+    void syncAndFetch();
+    const channel = supabase
+      .channel("copa-ar-live-match")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "football_matches" },
+        (payload) => {
+          if (active && payload.new && Object.keys(payload.new).length) {
+            setMatch(payload.new as MatchRow);
+            setDataStatus("ATUALIZADO AGORA");
+          }
+        },
+      )
+      .subscribe((channelStatus) => {
+        if (!active) return;
+        if (channelStatus === "SUBSCRIBED") setDataStatus("DADOS AO VIVO");
+      });
+    const polling = window.setInterval(fetchLatest, 15000);
+
+    return () => {
+      active = false;
+      window.clearInterval(polling);
+      void supabase.removeChannel(channel);
+    };
+  }, []);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -151,19 +228,25 @@ export function WebXRExperience() {
     let hitTestSource: any = null;
     let latestHit: any = null;
     let anchor: any = null;
+    let hasPlaced = false;
     let previewAngle = 0;
 
     const controller = renderer.xr.getController(0);
     scene.add(controller);
 
     const placePitch = async () => {
-      if (!reticle.visible || !latestHit) return;
+      if (hasPlaced || !reticle.visible || !latestHit) return;
+      hasPlaced = true;
       pitch.visible = true;
       pitch.matrix.copy(reticle.matrix);
       pitch.matrix.decompose(pitch.position, pitch.quaternion, pitch.scale);
       pitch.position.y += 0.025;
       setPlaced(true);
-      setMessage("Campo ancorado. Aponte e aperte o gatilho para reposicionar.");
+      setMessage("Campo posicionado. O hit-test foi encerrado para esta sessão.");
+
+      hitTestSource?.cancel?.();
+      hitTestSource = null;
+      reticle.visible = false;
 
       if (anchor?.delete) anchor.delete();
       anchor = null;
@@ -194,6 +277,7 @@ export function WebXRExperience() {
         hitTestSource = await xrSession.requestHitTestSource({ space: viewerSpace, entityTypes: ["plane"] });
         pitch.visible = false;
         previewFloor.visible = false;
+        hasPlaced = false;
         setPlaced(false);
         setStatus("active");
         setMessage("Mova a cabeça até o círculo aparecer sobre a mesa. Aperte o gatilho para posicionar.");
@@ -202,6 +286,7 @@ export function WebXRExperience() {
           xrSession = null;
           hitTestSource = null;
           anchor = null;
+          hasPlaced = false;
           reticle.visible = false;
           previewFloor.visible = true;
           pitch.visible = true;
@@ -214,14 +299,6 @@ export function WebXRExperience() {
         console.error(error);
         setMessage("Não foi possível iniciar. Abra por HTTPS no Meta Quest Browser e permita o acesso XR.");
       }
-    };
-
-    resetRef.current = () => {
-      anchor?.delete?.();
-      anchor = null;
-      pitch.visible = false;
-      setPlaced(false);
-      setMessage("Reposicionamento ativado. Mire em uma superfície e aperte o gatilho.");
     };
 
     const xr = (navigator as Navigator & { xr?: any }).xr;
@@ -289,7 +366,7 @@ export function WebXRExperience() {
           <span className="brand-mark">26</span>
           <span>COPA / AR</span>
         </a>
-        <span className="live-pill"><i /> PROTÓTIPO WEBXR</span>
+          <span className="live-pill"><i /> {dataStatus}</span>
       </header>
 
       <section id="top" className="hero">
@@ -309,9 +386,9 @@ export function WebXRExperience() {
 
         <div className="stage-wrap">
           <div className="score-card">
-            <div><b>ARG</b><span>Argentina</span></div>
-            <strong>2 <small>78:24</small> 1</strong>
-            <div className="right"><b>BRA</b><span>Brasil</span></div>
+            <div><b>{match?.home_code ?? "ARG"}</b><span>{match?.home_name ?? "Argentina"}</span></div>
+            <strong>{match?.home_score ?? 0} <small>{match?.clock ?? (match?.minute != null ? `${match.minute}'` : match?.status_code ?? "SYNC")}</small> {match?.away_score ?? 0}</strong>
+            <div className="right"><b>{match?.away_code ?? "BRA"}</b><span>{match?.away_name ?? "Brasil"}</span></div>
           </div>
           <div className="stage" ref={mountRef} aria-label="Prévia tridimensional do campo" />
           <div className="stage-label"><span /> HIT-TEST • ANCHOR • PASSTHROUGH</div>
@@ -327,8 +404,7 @@ export function WebXRExperience() {
       <div className="xr-overlay">
         {status === "active" && (
           <div className="xr-hud">
-            <div><b>COPA / AR</b><span>{placed ? "CAMPO ANCORADO" : "PROCURANDO SUPERFÍCIE"}</span></div>
-            {placed && <button onClick={() => resetRef.current()}>REPOSICIONAR</button>}
+            <div><b>{match?.home_code ?? "CASA"} {match?.home_score ?? 0} × {match?.away_score ?? 0} {match?.away_code ?? "FORA"}</b><span>{placed ? "CAMPO ANCORADO • HIT-TEST ENCERRADO" : "PROCURANDO SUPERFÍCIE"}</span></div>
           </div>
         )}
       </div>
