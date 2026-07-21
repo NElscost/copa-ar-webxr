@@ -15,9 +15,29 @@ type MatchRow = {
   away_name: string | null;
   home_code: string | null;
   away_code: string | null;
+  provider_home_team_id: string | null;
+  provider_away_team_id: string | null;
   home_score: number;
   away_score: number;
   last_synced_at: string | null;
+};
+type TimelineItem = {
+  provider_team_id: string | null;
+  provider_player_id: string | null;
+  minute: number | null;
+  second: number | null;
+  item_type: string | null;
+  title: string | null;
+  detail: string | null;
+  result: string | null;
+  sort_order: number;
+};
+type LineupPlayer = {
+  provider_team_id: string;
+  provider_player_id: string;
+  player_name: string;
+  jersey_number: number | null;
+  formation_position: number | null;
 };
 
 const supabase = createClient(
@@ -76,21 +96,29 @@ function createPitch() {
   });
 
   const playerGeometry = new THREE.CapsuleGeometry(0.025, 0.055, 4, 10);
-  const formations = [
-    [-0.46, 0], [-0.28, -0.2], [-0.28, 0.2], [-0.12, -0.1], [-0.12, 0.15],
-    [0.46, 0], [0.28, -0.2], [0.28, 0.2], [0.12, -0.1], [0.12, 0.15],
+  const sideFormation = [
+    [-0.48, 0], [-0.34, -0.24], [-0.36, -0.08], [-0.36, 0.09], [-0.34, 0.24],
+    [-0.17, -0.19], [-0.19, 0], [-0.17, 0.19], [-0.04, -0.19], [-0.02, 0], [-0.04, 0.19],
   ];
+  const formations = [
+    ...sideFormation,
+    ...sideFormation.map(([x, z]) => [-x, -z]),
+  ];
+  const playerMeshes: THREE.Mesh[] = [];
   formations.forEach(([x, z], index) => {
     const player = new THREE.Mesh(
       playerGeometry,
       new THREE.MeshStandardMaterial({
-        color: index < 5 ? 0x79c9ff : 0xffc945,
-        emissive: index < 5 ? 0x0a4772 : 0x6a3b00,
+        color: index < 11 ? 0x79c9ff : 0xffc945,
+        emissive: index < 11 ? 0x0a4772 : 0x6a3b00,
         emissiveIntensity: 0.7,
       }),
     );
     player.position.set(x, 0.075, z);
     player.castShadow = true;
+    player.userData.basePosition = new THREE.Vector3(x, 0.075, z);
+    player.userData.playerIndex = index;
+    playerMeshes.push(player);
     group.add(player);
   });
 
@@ -100,6 +128,24 @@ function createPitch() {
   );
   ball.position.set(0.04, 0.05, -0.03);
   group.add(ball);
+
+  const scoreCanvas = document.createElement("canvas");
+  scoreCanvas.width = 1024;
+  scoreCanvas.height = 256;
+  const scoreTexture = new THREE.CanvasTexture(scoreCanvas);
+  scoreTexture.colorSpace = THREE.SRGBColorSpace;
+  const scoreBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.72, 0.18),
+    new THREE.MeshBasicMaterial({ map: scoreTexture, transparent: true, side: THREE.DoubleSide }),
+  );
+  scoreBoard.position.set(0, 0.25, -0.44);
+  scoreBoard.rotation.x = -0.12;
+  group.add(scoreBoard);
+
+  group.userData.players = playerMeshes;
+  group.userData.ball = ball;
+  group.userData.scoreCanvas = scoreCanvas;
+  group.userData.scoreTexture = scoreTexture;
 
   const goalMaterial = new THREE.MeshBasicMaterial({ color: 0xbaffdf, wireframe: true });
   [-0.61, 0.61].forEach((x) => {
@@ -120,14 +166,37 @@ export function WebXRExperience() {
   const [placed, setPlaced] = useState(false);
   const [match, setMatch] = useState<MatchRow | null>(null);
   const [dataStatus, setDataStatus] = useState("CONECTANDO AO SUPABASE");
+  const matchRef = useRef<MatchRow | null>(null);
+  const timelineRef = useRef<TimelineItem[]>([]);
+  const lineupRef = useRef<LineupPlayer[]>([]);
+
+  useEffect(() => { matchRef.current = match; }, [match]);
 
   useEffect(() => {
     let active = true;
 
+    const loadPlayback = async (fixtureID: string) => {
+      const [{ data: timeline }, { data: lineups }] = await Promise.all([
+        supabase.from("football_match_timeline_items")
+          .select("provider_team_id,provider_player_id,minute,second,item_type,title,detail,result,sort_order")
+          .eq("provider_fixture_id", fixtureID)
+          .order("minute", { ascending: true })
+          .order("sort_order", { ascending: true }),
+        supabase.from("football_match_lineups")
+          .select("provider_team_id,provider_player_id,player_name,jersey_number,formation_position")
+          .eq("provider_fixture_id", fixtureID)
+          .eq("is_starter", true)
+          .order("formation_position", { ascending: true }),
+      ]);
+      if (!active) return;
+      timelineRef.current = (timeline ?? []) as TimelineItem[];
+      lineupRef.current = (lineups ?? []) as LineupPlayer[];
+    };
+
     const fetchLatest = async () => {
       const { data, error } = await supabase
         .from("football_matches")
-        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,home_score,away_score,last_synced_at")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at")
         .order("last_synced_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -138,6 +207,7 @@ export function WebXRExperience() {
       } else if (data) {
         setMatch(data as MatchRow);
         setDataStatus("DADOS AO VIVO");
+        if (data.provider_fixture_id) await loadPlayback(data.provider_fixture_id);
       } else {
         setDataStatus("AGUARDANDO PARTIDA");
       }
@@ -161,6 +231,8 @@ export function WebXRExperience() {
           if (active && payload.new && Object.keys(payload.new).length) {
             setMatch(payload.new as MatchRow);
             setDataStatus("ATUALIZADO AGORA");
+            const fixtureID = (payload.new as MatchRow).provider_fixture_id;
+            if (fixtureID) void loadPlayback(fixtureID);
           }
         },
       )
@@ -168,12 +240,20 @@ export function WebXRExperience() {
         if (!active) return;
         if (channelStatus === "SUBSCRIBED") setDataStatus("DADOS AO VIVO");
       });
+    const timelineChannel = supabase
+      .channel("copa-ar-live-timeline")
+      .on("postgres_changes", { event: "*", schema: "public", table: "football_match_timeline_items" }, () => {
+        const fixtureID = matchRef.current?.provider_fixture_id;
+        if (fixtureID) void loadPlayback(fixtureID);
+      })
+      .subscribe();
     const polling = window.setInterval(fetchLatest, 15000);
 
     return () => {
       active = false;
       window.clearInterval(polling);
       void supabase.removeChannel(channel);
+      void supabase.removeChannel(timelineChannel);
     };
   }, []);
 
@@ -230,6 +310,108 @@ export function WebXRExperience() {
     let anchor: any = null;
     let hasPlaced = false;
     let previewAngle = 0;
+    const playbackStartedAt = performance.now() / 1000;
+    let lastScoreSignature = "";
+
+    const eventText = (event?: TimelineItem) =>
+      [event?.item_type, event?.title, event?.detail].filter(Boolean).join(" ").toUpperCase();
+
+    const eventPosition = (event: TimelineItem | undefined, matchData: MatchRow | null) => {
+      if (!event) return new THREE.Vector3(0, 0.05, 0);
+      const text = eventText(event);
+      const away = event.provider_team_id === matchData?.provider_away_team_id;
+      const direction = away ? -1 : 1;
+      let x = direction * 0.1;
+      if (/GOAL|SHOT|ATTEMPT|SAVE|CORNER/.test(text)) x = direction * 0.46;
+      else if (/DEFENSIVE/.test(text)) x = -direction * 0.28;
+      else if (/ATTACK|FINAL THIRD/.test(text)) x = direction * 0.28;
+      const seed = `${event.minute}-${event.sort_order}-${event.provider_player_id ?? text}`
+        .split("").reduce((value, char) => value + char.charCodeAt(0), 0);
+      const z = ((seed % 100) / 100 - 0.5) * 0.52;
+      return new THREE.Vector3(x, 0.052, z);
+    };
+
+    const drawScoreboard = (matchData: MatchRow | null, clock: string, event?: TimelineItem) => {
+      const canvas = pitch.userData.scoreCanvas as HTMLCanvasElement;
+      const texture = pitch.userData.scoreTexture as THREE.CanvasTexture;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const signature = `${matchData?.home_score}-${matchData?.away_score}-${clock}-${eventText(event)}`;
+      if (signature === lastScoreSignature) return;
+      lastScoreSignature = signature;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "rgba(3, 15, 10, 0.94)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#25f3a4";
+      ctx.fillRect(0, 0, canvas.width, 8);
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ecfff7";
+      ctx.font = "700 72px Arial";
+      ctx.textAlign = "left";
+      ctx.fillText(matchData?.home_code ?? "CAS", 58, 102);
+      ctx.textAlign = "right";
+      ctx.fillText(matchData?.away_code ?? "FOR", 966, 102);
+      ctx.textAlign = "center";
+      ctx.font = "700 92px Arial";
+      ctx.fillText(`${matchData?.home_score ?? 0}  ×  ${matchData?.away_score ?? 0}`, 512, 98);
+      ctx.fillStyle = "#25f3a4";
+      ctx.font = "600 31px Arial";
+      ctx.fillText(clock, 512, 177);
+      ctx.fillStyle = "#89a79b";
+      ctx.font = "500 22px Arial";
+      const label = eventText(event).slice(0, 62) || matchData?.status || "PLAYBACK";
+      ctx.fillText(label, 512, 224);
+      texture.needsUpdate = true;
+    };
+
+    const updatePlayback = (nowSeconds: number) => {
+      const matchData = matchRef.current;
+      const timeline = timelineRef.current.filter((item) => item.minute != null);
+      const maxMinute = Math.max(90, ...timeline.map((item) => item.minute ?? 0));
+      const matchMinute = ((nowSeconds - playbackStartedAt) * 2) % (maxMinute + 4);
+      let nextIndex = timeline.findIndex((item) => (item.minute ?? 0) > matchMinute);
+      if (nextIndex < 0) nextIndex = timeline.length;
+      const current = timeline[Math.max(0, nextIndex - 1)];
+      const next = timeline[Math.min(timeline.length - 1, nextIndex)];
+      const currentMinute = current?.minute ?? 0;
+      const nextMinute = Math.max(currentMinute + 0.25, next?.minute ?? currentMinute + 1);
+      const progress = THREE.MathUtils.clamp((matchMinute - currentMinute) / (nextMinute - currentMinute), 0, 1);
+      const start = eventPosition(current, matchData);
+      const end = eventPosition(next, matchData);
+      const ball = pitch.userData.ball as THREE.Mesh;
+      ball.position.lerpVectors(start, end, THREE.MathUtils.smoothstep(progress, 0, 1));
+      const actionText = `${eventText(current)} ${eventText(next)}`;
+      ball.position.y = 0.052 + (/SHOT|GOAL|CORNER|SAVE/.test(actionText) ? Math.sin(progress * Math.PI) * 0.12 : Math.abs(Math.sin(progress * Math.PI * 2)) * 0.018);
+      ball.rotation.x += 0.08;
+      ball.rotation.z += 0.06;
+
+      const players = pitch.userData.players as THREE.Mesh[];
+      const homePlayers = lineupRef.current
+        .filter((player) => player.provider_team_id === matchData?.provider_home_team_id)
+        .sort((a, b) => (a.formation_position ?? 99) - (b.formation_position ?? 99));
+      const awayPlayers = lineupRef.current
+        .filter((player) => player.provider_team_id === matchData?.provider_away_team_id)
+        .sort((a, b) => (a.formation_position ?? 99) - (b.formation_position ?? 99));
+      const orderedLineup = [...homePlayers, ...awayPlayers];
+      const activePlayerID = progress < 0.55 ? current?.provider_player_id : next?.provider_player_id;
+      players.forEach((player, index) => {
+        const base = player.userData.basePosition as THREE.Vector3;
+        const phase = nowSeconds * (1.1 + (index % 3) * 0.08) + index * 0.73;
+        const tacticalX = base.x + Math.sin(phase) * 0.025 + ball.position.x * 0.045;
+        const tacticalZ = base.z + Math.cos(phase * 0.81) * 0.022 + ball.position.z * 0.06;
+        const isActive = orderedLineup[index]?.provider_player_id === activePlayerID;
+        const targetX = isActive ? THREE.MathUtils.lerp(tacticalX, ball.position.x, 0.72) : tacticalX;
+        const targetZ = isActive ? THREE.MathUtils.lerp(tacticalZ, ball.position.z, 0.72) : tacticalZ;
+        player.position.x = THREE.MathUtils.lerp(player.position.x, targetX, 0.07);
+        player.position.z = THREE.MathUtils.lerp(player.position.z, targetZ, 0.07);
+        player.position.y = 0.075 + Math.abs(Math.sin(phase * 3.2)) * (isActive ? 0.012 : 0.004);
+        player.rotation.z = Math.sin(phase * 2) * 0.08;
+      });
+
+      const seconds = Math.floor((matchMinute % 1) * 60);
+      const clock = `${Math.floor(matchMinute).toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+      drawScoreboard(matchData, clock, current);
+    };
 
     const controller = renderer.xr.getController(0);
     scene.add(controller);
@@ -312,7 +494,7 @@ export function WebXRExperience() {
       setMessage("Prévia 3D ativa. Para AR, abra este endereço no Meta Quest Browser.");
     }
 
-    renderer.setAnimationLoop((_time, frame: any) => {
+    renderer.setAnimationLoop((time, frame: any) => {
       if (frame && xrSession && referenceSpace) {
         if (anchor) {
           const pose = frame.getPose(anchor.anchorSpace, referenceSpace);
@@ -338,6 +520,7 @@ export function WebXRExperience() {
         previewAngle += 0.0025;
         pitch.rotation.y = -0.18 + Math.sin(previewAngle) * 0.05;
       }
+      updatePlayback(time / 1000);
       renderer.render(scene, camera);
     });
 
