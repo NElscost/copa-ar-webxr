@@ -42,6 +42,31 @@ type LineupPlayer = {
   formation_position: number | null;
   is_starter: boolean | null;
 };
+type MatchStatistic = {
+  provider_team_id: string;
+  team_name: string | null;
+  stat_type: string;
+  stat_value: string | null;
+};
+
+const translatePtBR = (value: string | null | undefined) => {
+  if (!value) return "";
+  const replacements: Array<[RegExp, string]> = [
+    [/AFTER EXTRA TIME/gi, "APÓS PRORROGAÇÃO"], [/FULL TIME/gi, "FIM DE JOGO"],
+    [/HALF TIME/gi, "INTERVALO"], [/NOT STARTED/gi, "NÃO INICIADA"], [/LIVE/gi, "AO VIVO"],
+    [/SUBSTITUTION/gi, "SUBSTITUIÇÃO"], [/YELLOW CARD/gi, "CARTÃO AMARELO"], [/RED CARD/gi, "CARTÃO VERMELHO"],
+    [/GOAL KICK/gi, "TIRO DE META"], [/GOAL/gi, "GOL"], [/FREE KICK/gi, "TIRO LIVRE"],
+    [/CORNER/gi, "ESCANTEIO"], [/OFFSIDE/gi, "IMPEDIMENTO"], [/FOUL/gi, "FALTA"],
+    [/SHOT BLOCKED/gi, "CHUTE BLOQUEADO"], [/SHOT MISSED/gi, "CHUTE PARA FORA"], [/SHOT/gi, "CHUTE"],
+    [/SAVE/gi, "DEFESA"], [/PENALTY/gi, "PÊNALTI"], [/KICK-OFF/gi, "INÍCIO DE JOGO"],
+    [/WINS A /gi, "GANHA UM "], [/COMMITTED BY/gi, "COMETIDA POR"], [/COMMITS A /gi, "COMETE UMA "],
+    [/DEFENSIVE HALF/gi, "CAMPO DE DEFESA"], [/ATTACKING HALF/gi, "CAMPO DE ATAQUE"],
+    [/THE REFEREE IS/gi, "O ÁRBITRO É"], [/FOR /gi, "PARA "],
+    [/SPAIN/gi, "ESPANHA"], [/JAPAN/gi, "JAPÃO"], [/GERMANY/gi, "ALEMANHA"], [/ENGLAND/gi, "INGLATERRA"],
+    [/Left foot shot/gi, "Chute de pé esquerdo"], [/Right foot shot/gi, "Chute de pé direito"],
+  ];
+  return replacements.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), value);
+};
 
 const supabase = createClient(
   "https://toactyrgynlxrbthcayy.supabase.co",
@@ -197,6 +222,8 @@ export function WebXRExperience() {
   const matchRef = useRef<MatchRow | null>(null);
   const timelineRef = useRef<TimelineItem[]>([]);
   const lineupRef = useRef<LineupPlayer[]>([]);
+  const statisticsRef = useRef<MatchStatistic[]>([]);
+  const playbackResetRef = useRef(0);
   const selectedFixtureRef = useRef<string | null>(null);
   const selectMatchRef = useRef<(fixtureID: string) => Promise<void>>(async () => undefined);
 
@@ -206,7 +233,7 @@ export function WebXRExperience() {
     let active = true;
 
     const loadPlayback = async (fixtureID: string) => {
-      const [{ data: timeline }, { data: lineups }] = await Promise.all([
+      const [{ data: timeline }, { data: lineups }, { data: statistics }] = await Promise.all([
         supabase.from("football_match_timeline_items")
           .select("provider_team_id,provider_player_id,provider_related_player_id,minute,second,item_type,title,detail,result,sort_order")
           .eq("provider_fixture_id", fixtureID)
@@ -216,10 +243,14 @@ export function WebXRExperience() {
           .select("provider_team_id,provider_player_id,player_name,jersey_number,formation_position,is_starter")
           .eq("provider_fixture_id", fixtureID)
           .order("formation_position", { ascending: true }),
+        supabase.from("football_match_statistics")
+          .select("provider_team_id,team_name,stat_type,stat_value")
+          .eq("provider_fixture_id", fixtureID),
       ]);
       if (!active) return;
       timelineRef.current = (timeline ?? []) as TimelineItem[];
       lineupRef.current = (lineups ?? []) as LineupPlayer[];
+      statisticsRef.current = (statistics ?? []) as MatchStatistic[];
     };
 
     const selectMatch = async (fixtureID: string) => {
@@ -232,6 +263,9 @@ export function WebXRExperience() {
       if (!active || error || !data) return;
       timelineRef.current = [];
       lineupRef.current = [];
+      statisticsRef.current = [];
+      playbackResetRef.current += 1;
+      matchRef.current = data as MatchRow;
       setMatch(data as MatchRow);
       setDataStatus("CARREGANDO PLAYBACK");
       await loadPlayback(fixtureID);
@@ -369,7 +403,8 @@ export function WebXRExperience() {
     let anchor: any = null;
     let hasPlaced = false;
     let previewAngle = 0;
-    const playbackStartedAt = performance.now() / 1000;
+    let playbackStartedAt = performance.now() / 1000;
+    let observedPlaybackReset = playbackResetRef.current;
     let lastScoreSignature = "";
     let lastPlaybackEventSignature = "";
     let substitutionVisibleUntil = 0;
@@ -429,10 +464,10 @@ export function WebXRExperience() {
       ctx.fillStyle = "#ecfff7";
       ctx.font = "800 30px Arial";
       ctx.textAlign = "left";
-      ctx.fillText("MATCH CONTROL", 54, 54);
+      ctx.fillText("CONTROLE DA PARTIDA", 54, 54);
       ctx.fillStyle = "#7f9c91";
       ctx.font = "600 18px Arial";
-      ctx.fillText(matchData?.status?.toUpperCase() ?? "PLAYBACK", 54, 88);
+      ctx.fillText(translatePtBR(matchData?.status).toUpperCase() || "REPLAY", 54, 88);
 
       ctx.fillStyle = "#0d082a";
       ctx.fillRect(370, 24, 284, 100);
@@ -451,7 +486,7 @@ export function WebXRExperience() {
         ctx.fillText(code, x + 25, 190);
         ctx.fillStyle = "#8ba69c";
         ctx.font = "600 17px Arial";
-        ctx.fillText(name.toUpperCase().slice(0, 24), x + 25, 227);
+        ctx.fillText(translatePtBR(name).toUpperCase().slice(0, 24), x + 25, 227);
         ctx.fillStyle = accent;
         ctx.textAlign = "right";
         ctx.font = "900 68px Arial";
@@ -466,22 +501,36 @@ export function WebXRExperience() {
       const shots = visible.filter((item) => /SHOT|ATTEMPT|GOAL|SAVE/.test(eventText(item)));
       const cards = visible.filter((item) => /CARD/.test(eventText(item)));
       const substitutions = visible.filter((item) => /SUBSTIT/.test(eventText(item)));
+      const fouls = visible.filter((item) => /FOUL/.test(eventText(item))).length;
+      const yellow = visible.filter((item) => /YELLOW/.test(eventText(item))).length;
+      const red = visible.filter((item) => /RED CARD/.test(eventText(item))).length;
+      const stat = (teamID: string | null | undefined, names: string[]) => statisticsRef.current.find((row) =>
+        row.provider_team_id === teamID && names.some((name) => row.stat_type.toUpperCase().includes(name))
+      )?.stat_value ?? "–";
+      const homeID = matchData?.provider_home_team_id;
+      const awayID = matchData?.provider_away_team_id;
+      const recentBuckets = Array.from({ length: 9 }, (_, index) => {
+        const end = matchMinute - (8 - index) * 3;
+        return visible.filter((item) => (item.minute ?? -1) > end - 3 && (item.minute ?? -1) <= end).length;
+      });
+      const liveTempo = recentBuckets.reduce((sum, value) => sum + value, 0);
       const statPanel = (x: number, title: string, value: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .88)";
-        ctx.fillRect(x, 286, 278, 116);
+        ctx.fillRect(x, 286, 214, 116);
         ctx.fillStyle = accent;
-        ctx.fillRect(x, 286, 278, 4);
+        ctx.fillRect(x, 286, 214, 4);
         ctx.textAlign = "left";
         ctx.fillStyle = "#89a79b";
-        ctx.font = "700 18px Arial";
+        ctx.font = "700 15px Arial";
         ctx.fillText(title, x + 20, 325);
         ctx.fillStyle = "#ecfff7";
-        ctx.font = "800 34px monospace";
+        ctx.font = "800 22px monospace";
         ctx.fillText(value, x + 20, 369);
       };
-      statPanel(54, "MATCH PULSE", `${homeEvents} : ${awayEvents}`, "#65c9ff");
-      statPanel(373, "SHOT PROFILE", String(shots.length), "#ffc945");
-      statPanel(692, "DISCIPLINE / SUBS", `${cards.length} / ${substitutions.length}`, "#ff6d72");
+      statPanel(54, "RITMO AO VIVO", `${liveTempo} • ${recentBuckets.slice(-4).join(" ")}`, "#25f3a4");
+      statPanel(282, "ESTATÍSTICAS", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])} CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
+      statPanel(510, "PERFIL DE CHUTES", `ALV ${stat(homeID, ["ON TARGET"])}:${stat(awayID, ["ON TARGET"])} ESC ${stat(homeID, ["CORNERS"])}:${stat(awayID, ["CORNERS"])}`, "#ffc945");
+      statPanel(738, "DISCIPLINA", `F ${fouls}  A ${yellow}  V ${red}`, "#ff6d72");
 
       ctx.fillStyle = "rgba(9, 27, 31, .94)";
       ctx.fillRect(54, 430, 916, 156);
@@ -490,10 +539,10 @@ export function WebXRExperience() {
       ctx.textAlign = "left";
       ctx.fillStyle = "#89a79b";
       ctx.font = "700 18px Arial";
-      ctx.fillText("LIVE TIMELINE", 78, 471);
+      ctx.fillText(`FLUXO DE EVENTOS  •  DISCIPLINA ${cards.length}  •  SUBSTITUIÇÕES ${substitutions.length}`, 78, 471);
       ctx.fillStyle = "#ecfff7";
       ctx.font = "800 25px Arial";
-      const label = eventText(event).slice(0, 62) || matchData?.status || "PLAYBACK";
+      const label = translatePtBR(eventText(event)).slice(0, 72) || translatePtBR(matchData?.status) || "REPLAY";
       ctx.fillText(label, 78, 519);
       ctx.fillStyle = "#25f3a4";
       ctx.font = "600 19px Arial";
@@ -510,14 +559,14 @@ export function WebXRExperience() {
       for (let index = 0; index < count; index++) {
         const lane = ((index * 37) % 100) / 100;
         const depth = ((index * 53) % 100) / 100;
-        positions[index * 3] = THREE.MathUtils.clamp(origin.x - 0.34 + lane * 0.68, -0.56, 0.56);
-        positions[index * 3 + 1] = 0.22 + 0.11 * (((index * 11) % 9) / 8);
-        positions[index * 3 + 2] = THREE.MathUtils.clamp(origin.z - 0.24 + depth * 0.48, -0.32, 0.32);
+        positions[index * 3] = -0.56 + lane * 1.12;
+        positions[index * 3 + 1] = 0.36 + 0.18 * (((index * 11) % 9) / 8);
+        positions[index * 3 + 2] = -0.32 + depth * 0.64;
         const color = palette[index % palette.length];
         colors[index * 3] = color.r;
         colors[index * 3 + 1] = color.g;
         colors[index * 3 + 2] = color.b;
-        velocities.push(new THREE.Vector3((((index * 19) % 17) - 8) * 0.0025, -0.16 - (index % 6) * 0.008, (((index * 23) % 15) - 7) * 0.0025));
+        velocities.push(new THREE.Vector3(0, -0.19 - (index % 6) * 0.012, 0));
       }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -548,7 +597,6 @@ export function WebXRExperience() {
         }
         attribute.needsUpdate = true;
         (points.material as THREE.PointsMaterial).opacity = THREE.MathUtils.clamp((1.55 - age) * 1.4, 0, 0.95);
-        points.rotation.y += 0.025;
         return true;
       });
     };
@@ -571,12 +619,12 @@ export function WebXRExperience() {
       ctx.textAlign = "left";
       ctx.fillStyle = "#fff";
       ctx.font = "800 38px Arial";
-      ctx.fillText(`SUBSTITUTION  ${event.minute ?? 0}'`, 48, 55);
+      ctx.fillText(`SUBSTITUIÇÃO  ${event.minute ?? 0}'`, 48, 55);
       ctx.fillStyle = "#ff554f";
       ctx.font = "900 30px Arial";
-      ctx.fillText("OUT", 58, 122);
+      ctx.fillText("SAI", 58, 122);
       ctx.fillStyle = "#43ff88";
-      ctx.fillText("IN", 590, 122);
+      ctx.fillText("ENTRA", 590, 122);
       ctx.fillStyle = "rgba(255,255,255,.06)";
       ctx.fillRect(48, 150, 410, 145);
       ctx.fillRect(566, 150, 410, 145);
@@ -585,13 +633,13 @@ export function WebXRExperience() {
       ctx.fillText(`#${outgoing?.jersey_number ?? "–"}`, 72, 190);
       ctx.fillStyle = "#fff";
       ctx.font = "800 25px Arial";
-      ctx.fillText((outgoing?.player_name ?? "PLAYER OUT").toUpperCase().slice(0, 24), 72, 245);
+      ctx.fillText((outgoing?.player_name ?? "JOGADOR SAINDO").toUpperCase().slice(0, 24), 72, 245);
       ctx.fillStyle = "#43ff88";
       ctx.font = "900 34px Arial";
       ctx.fillText(`#${incoming?.jersey_number ?? "–"}`, 590, 190);
       ctx.fillStyle = "#fff";
       ctx.font = "800 25px Arial";
-      ctx.fillText((incoming?.player_name ?? "PLAYER IN").toUpperCase().slice(0, 24), 590, 245);
+      ctx.fillText((incoming?.player_name ?? "JOGADOR ENTRANDO").toUpperCase().slice(0, 24), 590, 245);
       ctx.fillStyle = "#ffc945";
       ctx.font = "900 72px Arial";
       ctx.textAlign = "center";
@@ -603,6 +651,20 @@ export function WebXRExperience() {
     };
 
     const updatePlayback = (nowSeconds: number) => {
+      if (observedPlaybackReset !== playbackResetRef.current) {
+        observedPlaybackReset = playbackResetRef.current;
+        playbackStartedAt = nowSeconds;
+        lastPlaybackEventSignature = "";
+        lastScoreSignature = "";
+        (pitch.userData.substitutionCard as THREE.Mesh).visible = false;
+        const oldConfetti = (pitch.userData.confettiSystems ?? []) as THREE.Points[];
+        oldConfetti.forEach((points) => {
+          pitch.remove(points);
+          points.geometry.dispose();
+          (points.material as THREE.Material).dispose();
+        });
+        pitch.userData.confettiSystems = [];
+      }
       const matchData = matchRef.current;
       const timeline = timelineRef.current.filter((item) => item.minute != null);
       const maxMinute = Math.max(90, ...timeline.map((item) => item.minute ?? 0));
