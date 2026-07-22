@@ -28,6 +28,11 @@ h1 em { color: transparent; -webkit-text-stroke: 1px var(--green); font-style: n
 .status { margin-top: 25px; color: #759288; font: 400 10px/1.5 var(--font-mono); max-width: 460px; display: flex; gap: 9px; align-items: flex-start; }
 .status-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: #6c837a; margin-top: 4px; }
 .status-dot.ready, .status-dot.active { background: var(--green); box-shadow: 0 0 10px var(--green); }
+.match-picker { margin-top: 22px; max-width: 460px; display: grid; gap: 8px; }
+.match-picker span { color: #668279; font: 600 9px var(--font-mono); letter-spacing: .14em; }
+.match-picker select { width: 100%; padding: 12px 14px; color: #dfffee; background: #07150f; border: 1px solid #4a7664; outline: none; font: 600 11px var(--font-mono); }
+.match-picker select:focus { border-color: var(--green); box-shadow: 0 0 0 2px #25f3a422; }
+.match-picker select:disabled { opacity: .5; }
 .stage-wrap { height: 560px; position: relative; border: 1px solid #baffdd17; background: linear-gradient(145deg, #52ffb50a, #001b110d); clip-path: polygon(0 8%, 8% 0, 100% 0, 100% 92%, 92% 100%, 0 100%); }
 .stage { position: absolute; inset: 0; }
 .stage canvas { width: 100%; height: 100%; display: block; }

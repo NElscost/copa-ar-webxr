@@ -20,6 +20,7 @@ type MatchRow = {
   home_score: number;
   away_score: number;
   last_synced_at: string | null;
+  starts_at: string | null;
 };
 type TimelineItem = {
   provider_team_id: string | null;
@@ -191,10 +192,13 @@ export function WebXRExperience() {
   const [message, setMessage] = useState("Verificando os recursos WebXR…");
   const [placed, setPlaced] = useState(false);
   const [match, setMatch] = useState<MatchRow | null>(null);
+  const [fixtures, setFixtures] = useState<MatchRow[]>([]);
   const [dataStatus, setDataStatus] = useState("CONECTANDO AO SUPABASE");
   const matchRef = useRef<MatchRow | null>(null);
   const timelineRef = useRef<TimelineItem[]>([]);
   const lineupRef = useRef<LineupPlayer[]>([]);
+  const selectedFixtureRef = useRef<string | null>(null);
+  const selectMatchRef = useRef<(fixtureID: string) => Promise<void>>(async () => undefined);
 
   useEffect(() => { matchRef.current = match; }, [match]);
 
@@ -218,11 +222,38 @@ export function WebXRExperience() {
       lineupRef.current = (lineups ?? []) as LineupPlayer[];
     };
 
+    const selectMatch = async (fixtureID: string) => {
+      selectedFixtureRef.current = fixtureID;
+      const { data, error } = await supabase
+        .from("football_matches")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .eq("provider_fixture_id", fixtureID)
+        .maybeSingle();
+      if (!active || error || !data) return;
+      timelineRef.current = [];
+      lineupRef.current = [];
+      setMatch(data as MatchRow);
+      setDataStatus("CARREGANDO PLAYBACK");
+      await loadPlayback(fixtureID);
+      if (active) setDataStatus("PLAYBACK PRONTO");
+    };
+    selectMatchRef.current = selectMatch;
+
+    const fetchFixtures = async () => {
+      const { data } = await supabase
+        .from("football_matches")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .order("starts_at", { ascending: false })
+        .limit(104);
+      if (active && data) setFixtures(data as MatchRow[]);
+    };
+
     const fetchLatest = async () => {
       const { data, error } = await supabase
         .from("football_matches")
-        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at")
-        .order("last_synced_at", { ascending: false })
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .order(selectedFixtureRef.current ? "starts_at" : "last_synced_at", { ascending: false })
+        .match(selectedFixtureRef.current ? { provider_fixture_id: selectedFixtureRef.current } : {})
         .limit(1)
         .maybeSingle();
       if (!active) return;
@@ -244,6 +275,7 @@ export function WebXRExperience() {
       });
       if (error) console.warn("A sincronização remota não respondeu; lendo o último snapshot.", error);
       await fetchLatest();
+      await fetchFixtures();
     };
 
     void syncAndFetch();
@@ -253,7 +285,8 @@ export function WebXRExperience() {
         "postgres_changes",
         { event: "*", schema: "public", table: "football_matches" },
         (payload) => {
-          if (active && payload.new && Object.keys(payload.new).length) {
+          const changed = payload.new as MatchRow;
+          if (active && payload.new && Object.keys(payload.new).length && (!selectedFixtureRef.current || changed.provider_fixture_id === selectedFixtureRef.current)) {
             setMatch(payload.new as MatchRow);
             setDataStatus("ATUALIZADO AGORA");
             const fixtureID = (payload.new as MatchRow).provider_fixture_id;
@@ -276,6 +309,7 @@ export function WebXRExperience() {
 
     return () => {
       active = false;
+      selectMatchRef.current = async () => undefined;
       window.clearInterval(polling);
       void supabase.removeChannel(channel);
       void supabase.removeChannel(timelineChannel);
@@ -358,12 +392,32 @@ export function WebXRExperience() {
       return new THREE.Vector3(x, 0.052, z);
     };
 
-    const drawScoreboard = (matchData: MatchRow | null, clock: string, event: TimelineItem | undefined, matchMinute: number) => {
+    const isGoalEvent = (event?: TimelineItem) => {
+      const text = eventText(event);
+      return !!event && /(^|\s)GOAL([!\s]|$)/.test(text) && !/GOAL KICK|DISALLOW|CANCEL/.test(text);
+    };
+
+    const playbackScore = (matchData: MatchRow | null, matchMinute: number) => {
+      let home = 0;
+      let away = 0;
+      for (const item of timelineRef.current) {
+        if ((item.minute ?? 999) > matchMinute || !isGoalEvent(item)) continue;
+        const parsed = item.result?.match(/(\d+)\s*[-:]\s*(\d+)/);
+        if (parsed) {
+          home = Number(parsed[1]);
+          away = Number(parsed[2]);
+        } else if (item.provider_team_id === matchData?.provider_home_team_id) home += 1;
+        else if (item.provider_team_id === matchData?.provider_away_team_id) away += 1;
+      }
+      return { home, away };
+    };
+
+    const drawScoreboard = (matchData: MatchRow | null, clock: string, event: TimelineItem | undefined, matchMinute: number, score: { home: number; away: number }) => {
       const canvas = pitch.userData.scoreCanvas as HTMLCanvasElement;
       const texture = pitch.userData.scoreTexture as THREE.CanvasTexture;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      const signature = `${matchData?.home_score}-${matchData?.away_score}-${clock}-${eventText(event)}`;
+      const signature = `${score.home}-${score.away}-${clock}-${eventText(event)}`;
       if (signature === lastScoreSignature) return;
       lastScoreSignature = signature;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -403,8 +457,8 @@ export function WebXRExperience() {
         ctx.font = "900 68px Arial";
         ctx.fillText(String(score), x + 396, 203);
       };
-      teamCard(54, matchData?.home_code ?? "CAS", matchData?.home_name ?? "Casa", matchData?.home_score ?? 0, "#65c9ff");
-      teamCard(540, matchData?.away_code ?? "FOR", matchData?.away_name ?? "Fora", matchData?.away_score ?? 0, "#ffc945");
+      teamCard(54, matchData?.home_code ?? "CAS", matchData?.home_name ?? "Casa", score.home, "#65c9ff");
+      teamCard(540, matchData?.away_code ?? "FOR", matchData?.away_name ?? "Fora", score.away, "#ffc945");
 
       const visible = timelineRef.current.filter((item) => (item.minute ?? 999) <= matchMinute);
       const homeEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_home_team_id).length;
@@ -445,6 +499,58 @@ export function WebXRExperience() {
       ctx.font = "600 19px Arial";
       ctx.fillText(`${event?.minute ?? 0}'  •  SPORTMONKS / SUPABASE`, 78, 558);
       texture.needsUpdate = true;
+    };
+
+    const spawnConfetti = (origin: THREE.Vector3, nowSeconds: number) => {
+      const count = 84;
+      const positions = new Float32Array(count * 3);
+      const colors = new Float32Array(count * 3);
+      const velocities: THREE.Vector3[] = [];
+      const palette = [new THREE.Color(0x65c9ff), new THREE.Color(0xffffff), new THREE.Color(0xffc945), new THREE.Color(0x25f3a4)];
+      for (let index = 0; index < count; index++) {
+        const lane = ((index * 37) % 100) / 100;
+        const depth = ((index * 53) % 100) / 100;
+        positions[index * 3] = THREE.MathUtils.clamp(origin.x - 0.34 + lane * 0.68, -0.56, 0.56);
+        positions[index * 3 + 1] = 0.22 + 0.11 * (((index * 11) % 9) / 8);
+        positions[index * 3 + 2] = THREE.MathUtils.clamp(origin.z - 0.24 + depth * 0.48, -0.32, 0.32);
+        const color = palette[index % palette.length];
+        colors[index * 3] = color.r;
+        colors[index * 3 + 1] = color.g;
+        colors[index * 3 + 2] = color.b;
+        velocities.push(new THREE.Vector3((((index * 19) % 17) - 8) * 0.0025, -0.16 - (index % 6) * 0.008, (((index * 23) % 15) - 7) * 0.0025));
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.014, vertexColors: true, transparent: true, opacity: 0.95 }));
+      points.userData.birth = nowSeconds;
+      points.userData.velocities = velocities;
+      pitch.add(points);
+      (pitch.userData.confettiSystems ??= []).push(points);
+    };
+
+    const updateConfetti = (nowSeconds: number) => {
+      const systems = (pitch.userData.confettiSystems ?? []) as THREE.Points[];
+      pitch.userData.confettiSystems = systems.filter((points) => {
+        const age = nowSeconds - points.userData.birth;
+        if (age > 1.55) {
+          pitch.remove(points);
+          points.geometry.dispose();
+          (points.material as THREE.Material).dispose();
+          return false;
+        }
+        const attribute = points.geometry.getAttribute("position") as THREE.BufferAttribute;
+        const velocities = points.userData.velocities as THREE.Vector3[];
+        for (let index = 0; index < attribute.count; index++) {
+          attribute.setX(index, attribute.getX(index) + velocities[index].x * 0.016);
+          attribute.setY(index, Math.max(0.03, attribute.getY(index) + velocities[index].y * 0.016));
+          attribute.setZ(index, attribute.getZ(index) + velocities[index].z * 0.016);
+        }
+        attribute.needsUpdate = true;
+        (points.material as THREE.PointsMaterial).opacity = THREE.MathUtils.clamp((1.55 - age) * 1.4, 0, 0.95);
+        points.rotation.y += 0.025;
+        return true;
+      });
     };
 
     const showSubstitution = (event: TimelineItem, nowSeconds: number) => {
@@ -544,18 +650,21 @@ export function WebXRExperience() {
 
       const seconds = Math.floor((matchMinute % 1) * 60);
       const clock = `${Math.floor(matchMinute).toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
-      drawScoreboard(matchData, clock, current, matchMinute);
+      const score = playbackScore(matchData, matchMinute);
+      drawScoreboard(matchData, clock, current, matchMinute, score);
 
       const currentSignature = current ? `${current.minute}-${current.sort_order}-${current.provider_player_id}-${eventText(current)}` : "";
       if (currentSignature && currentSignature !== lastPlaybackEventSignature) {
         lastPlaybackEventSignature = currentSignature;
         if (/SUBSTIT/.test(eventText(current))) showSubstitution(current, nowSeconds);
+        if (isGoalEvent(current)) spawnConfetti(eventPosition(current, matchData), nowSeconds);
       }
       const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
       if (substitutionCard.visible) {
         substitutionCard.scale.lerp(new THREE.Vector3(1, 1, 1), 0.12);
         if (nowSeconds > substitutionVisibleUntil) substitutionCard.visible = false;
       }
+      updateConfetti(nowSeconds);
     };
 
     const controller = renderer.xr.getController(0);
@@ -567,6 +676,7 @@ export function WebXRExperience() {
       pitch.visible = true;
       pitch.matrix.copy(reticle.matrix);
       pitch.matrix.decompose(pitch.position, pitch.quaternion, pitch.scale);
+      pitch.scale.setScalar(0.68);
       pitch.position.y += 0.025;
       setPlaced(true);
       setMessage("Campo posicionado. O hit-test foi encerrado para esta sessão.");
@@ -619,6 +729,7 @@ export function WebXRExperience() {
           pitch.visible = true;
           pitch.position.set(0, 0.02, 0);
           pitch.quaternion.identity();
+          pitch.scale.setScalar(1);
           setStatus("ready");
           setMessage("Sessão encerrada. Você pode entrar novamente.");
         });
@@ -709,6 +820,20 @@ export function WebXRExperience() {
             </button>
             <a className="secondary" href="#como-usar">COMO USAR</a>
           </div>
+          <label className="match-picker">
+            <span>PARTIDA PARA PLAYBACK</span>
+            <select
+              value={match?.provider_fixture_id ?? ""}
+              onChange={(event) => void selectMatchRef.current(event.target.value)}
+              disabled={status === "active"}
+            >
+              {fixtures.map((fixture) => (
+                <option key={fixture.provider_fixture_id ?? `${fixture.home_code}-${fixture.away_code}`} value={fixture.provider_fixture_id ?? ""}>
+                  {fixture.home_code ?? fixture.home_name} × {fixture.away_code ?? fixture.away_name} — {fixture.status_code ?? fixture.status}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="status" role="status"><span className={`status-dot ${status}`} />{message}</div>
         </div>
 
@@ -732,7 +857,7 @@ export function WebXRExperience() {
       <div className="xr-overlay">
         {status === "active" && (
           <div className="xr-hud">
-            <div><b>{match?.home_code ?? "CASA"} {match?.home_score ?? 0} × {match?.away_score ?? 0} {match?.away_code ?? "FORA"}</b><span>{placed ? "CAMPO ANCORADO • HIT-TEST ENCERRADO" : "PROCURANDO SUPERFÍCIE"}</span></div>
+            <div><b>{match?.home_code ?? "CASA"} × {match?.away_code ?? "FORA"} • PLAYBACK</b><span>{placed ? "CAMPO ANCORADO • PLACAR NO MATCH CONTROL" : "PROCURANDO SUPERFÍCIE"}</span></div>
           </div>
         )}
       </div>
