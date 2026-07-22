@@ -33,6 +33,11 @@ type TimelineItem = {
   detail: string | null;
   result: string | null;
   sort_order: number;
+  raw?: {
+    player_name?: string;
+    related_player_name?: string;
+    comment?: string;
+  } | null;
 };
 type LineupPlayer = {
   provider_team_id: string;
@@ -262,7 +267,7 @@ export function WebXRExperience() {
     const loadPlayback = async (fixtureID: string) => {
       const [{ data: timeline }, { data: lineups }, { data: statistics }] = await Promise.all([
         supabase.from("football_match_timeline_items")
-          .select("provider_team_id,provider_player_id,provider_related_player_id,minute,second,item_type,title,detail,result,sort_order")
+          .select("provider_team_id,provider_player_id,provider_related_player_id,minute,second,item_type,title,detail,result,sort_order,raw")
           .eq("provider_fixture_id", fixtureID)
           .order("minute", { ascending: true })
           .order("sort_order", { ascending: true }),
@@ -287,6 +292,12 @@ export function WebXRExperience() {
 
     const selectMatch = async (fixtureID: string) => {
       selectedFixtureRef.current = fixtureID;
+      setDataStatus("SINCRONIZANDO PARTIDA");
+      const { error: syncError } = await supabase.functions.invoke("sync-sportmonks-live", {
+        body: { mode: "fixture", fixtureId: fixtureID, includeProfile: "dashboard" },
+      });
+      if (!active || selectedFixtureRef.current !== fixtureID) return;
+      if (syncError) console.warn("Não foi possível atualizar a partida selecionada", syncError);
       const { data, error } = await supabase
         .from("football_matches")
         .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
@@ -298,7 +309,7 @@ export function WebXRExperience() {
       if (active && selectedFixtureRef.current === fixtureID) {
         matchRef.current = data as MatchRow;
         setMatch(data as MatchRow);
-        setDataStatus("PLAYBACK PRONTO");
+        setDataStatus(timelineRef.current.length ? "PLAYBACK PRONTO" : "SEM DADOS DE PLAYBACK");
       }
     };
     selectMatchRef.current = selectMatch;
@@ -526,11 +537,11 @@ export function WebXRExperience() {
       ctx.fillText(translatePtBR(matchData?.status).toUpperCase() || "REPLAY", 54, 88);
 
       ctx.fillStyle = "#0d082a";
-      ctx.fillRect(370, 24, 284, 100);
+      ctx.fillRect(728, 22, 244, 86);
       ctx.fillStyle = "#f2fff9";
       ctx.textAlign = "center";
-      ctx.font = "800 48px monospace";
-      ctx.fillText(clock, 512, 76);
+      ctx.font = "800 42px monospace";
+      ctx.fillText(clock, 850, 65);
 
       const teamCard = (x: number, code: string, name: string, score: number, accent: string) => {
         ctx.fillStyle = "rgba(11, 32, 37, .92)";
@@ -665,6 +676,10 @@ export function WebXRExperience() {
       const byID = (id: string | null) => lineupRef.current.find((player) => player.provider_player_id === id);
       const incoming = byID(event.provider_player_id);
       const outgoing = byID(event.provider_related_player_id);
+      const detail = `${event.detail ?? ""} ${event.raw?.comment ?? ""}`;
+      const parsed = detail.match(/:\s*(.+?)\s+comes on for\s+(.+?)(?:\s+due|\.|$)/i);
+      const incomingName = incoming?.player_name ?? event.raw?.player_name ?? parsed?.[1] ?? "JOGADOR ENTRANDO";
+      const outgoingName = outgoing?.player_name ?? event.raw?.related_player_name ?? parsed?.[2] ?? "JOGADOR SAINDO";
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "rgba(3, 14, 17, .96)";
       ctx.fillRect(0, 0, 1024, 360);
@@ -688,13 +703,13 @@ export function WebXRExperience() {
       ctx.fillText(`#${outgoing?.jersey_number ?? "–"}`, 72, 190);
       ctx.fillStyle = "#fff";
       ctx.font = "800 25px Arial";
-      ctx.fillText((outgoing?.player_name ?? "JOGADOR SAINDO").toUpperCase().slice(0, 24), 72, 245);
+      ctx.fillText(outgoingName.toUpperCase().slice(0, 24), 72, 245);
       ctx.fillStyle = "#43ff88";
       ctx.font = "900 34px Arial";
       ctx.fillText(`#${incoming?.jersey_number ?? "–"}`, 590, 190);
       ctx.fillStyle = "#fff";
       ctx.font = "800 25px Arial";
-      ctx.fillText((incoming?.player_name ?? "JOGADOR ENTRANDO").toUpperCase().slice(0, 24), 590, 245);
+      ctx.fillText(incomingName.toUpperCase().slice(0, 24), 590, 245);
       ctx.fillStyle = "#ffc945";
       ctx.font = "900 72px Arial";
       ctx.textAlign = "center";
@@ -773,7 +788,9 @@ export function WebXRExperience() {
       const currentSignature = current ? `${current.minute}-${current.sort_order}-${current.provider_player_id}-${eventText(current)}` : "";
       if (currentSignature && currentSignature !== lastPlaybackEventSignature) {
         lastPlaybackEventSignature = currentSignature;
-        if (/SUBSTIT/.test(eventText(current))) showSubstitution(current, nowSeconds);
+        if (/SUBSTIT/.test(eventText(current)) && (current.provider_player_id || current.provider_related_player_id)) {
+          showSubstitution(current, nowSeconds);
+        }
         if (isGoalEvent(current)) spawnConfetti(eventPosition(current, matchData), nowSeconds);
       }
       const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
@@ -793,7 +810,7 @@ export function WebXRExperience() {
       pitch.visible = true;
       pitch.matrix.copy(reticle.matrix);
       pitch.matrix.decompose(pitch.position, pitch.quaternion, pitch.scale);
-      pitch.scale.setScalar(0.55);
+      pitch.scale.setScalar(0.48);
       pitch.position.y += 0.025;
       setPlaced(true);
       setMessage("Campo posicionado. O hit-test foi encerrado para esta sessão.");
