@@ -158,9 +158,35 @@ function createPitch() {
     group.add(player);
   });
 
+  const ballCanvas = document.createElement("canvas");
+  ballCanvas.width = 256;
+  ballCanvas.height = 128;
+  const ballContext = ballCanvas.getContext("2d");
+  if (ballContext) {
+    ballContext.fillStyle = "#f5f5ee";
+    ballContext.fillRect(0, 0, 256, 128);
+    ballContext.fillStyle = "#111713";
+    for (let row = 0; row < 3; row++) {
+      for (let column = 0; column < 6; column++) {
+        const x = column * 48 + (row % 2) * 24;
+        const y = 20 + row * 45;
+        ballContext.beginPath();
+        for (let side = 0; side < 5; side++) {
+          const angle = -Math.PI / 2 + side * Math.PI * 2 / 5;
+          const px = x + Math.cos(angle) * 10;
+          const py = y + Math.sin(angle) * 10;
+          side ? ballContext.lineTo(px, py) : ballContext.moveTo(px, py);
+        }
+        ballContext.closePath();
+        ballContext.fill();
+      }
+    }
+  }
+  const ballTexture = new THREE.CanvasTexture(ballCanvas);
+  ballTexture.colorSpace = THREE.SRGBColorSpace;
   const ball = new THREE.Mesh(
-    new THREE.SphereGeometry(0.022, 16, 12),
-    new THREE.MeshStandardMaterial({ color: 0xffffff }),
+    new THREE.SphereGeometry(0.022, 24, 16),
+    new THREE.MeshStandardMaterial({ map: ballTexture, roughness: 0.62 }),
   );
   ball.position.set(0.04, 0.05, -0.03);
   group.add(ball);
@@ -224,6 +250,7 @@ export function WebXRExperience() {
   const lineupRef = useRef<LineupPlayer[]>([]);
   const statisticsRef = useRef<MatchStatistic[]>([]);
   const playbackResetRef = useRef(0);
+  const loadedFixtureRef = useRef<string | null>(null);
   const selectedFixtureRef = useRef<string | null>(null);
   const selectMatchRef = useRef<(fixtureID: string) => Promise<void>>(async () => undefined);
 
@@ -248,9 +275,14 @@ export function WebXRExperience() {
           .eq("provider_fixture_id", fixtureID),
       ]);
       if (!active) return;
+      if (selectedFixtureRef.current && selectedFixtureRef.current !== fixtureID) return;
       timelineRef.current = (timeline ?? []) as TimelineItem[];
       lineupRef.current = (lineups ?? []) as LineupPlayer[];
       statisticsRef.current = (statistics ?? []) as MatchStatistic[];
+      if (loadedFixtureRef.current !== fixtureID) {
+        loadedFixtureRef.current = fixtureID;
+        playbackResetRef.current += 1;
+      }
     };
 
     const selectMatch = async (fixtureID: string) => {
@@ -261,15 +293,13 @@ export function WebXRExperience() {
         .eq("provider_fixture_id", fixtureID)
         .maybeSingle();
       if (!active || error || !data) return;
-      timelineRef.current = [];
-      lineupRef.current = [];
-      statisticsRef.current = [];
-      playbackResetRef.current += 1;
-      matchRef.current = data as MatchRow;
-      setMatch(data as MatchRow);
       setDataStatus("CARREGANDO PLAYBACK");
       await loadPlayback(fixtureID);
-      if (active) setDataStatus("PLAYBACK PRONTO");
+      if (active && selectedFixtureRef.current === fixtureID) {
+        matchRef.current = data as MatchRow;
+        setMatch(data as MatchRow);
+        setDataStatus("PLAYBACK PRONTO");
+      }
     };
     selectMatchRef.current = selectMatch;
 
@@ -295,9 +325,10 @@ export function WebXRExperience() {
         console.error(error);
         setDataStatus("SUPABASE INDISPONÍVEL");
       } else if (data) {
+        if (data.provider_fixture_id) await loadPlayback(data.provider_fixture_id);
+        matchRef.current = data as MatchRow;
         setMatch(data as MatchRow);
         setDataStatus("DADOS AO VIVO");
-        if (data.provider_fixture_id) await loadPlayback(data.provider_fixture_id);
       } else {
         setDataStatus("AGUARDANDO PARTIDA");
       }
@@ -452,6 +483,31 @@ export function WebXRExperience() {
       const texture = pitch.userData.scoreTexture as THREE.CanvasTexture;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      const wrappedText = (text: string, x: number, y: number, maxWidth: number, maxLines = 2) => {
+        let fontSize = 25;
+        const words = text.split(/\s+/);
+        let lines: string[] = [];
+        while (fontSize >= 17) {
+          ctx.font = `800 ${fontSize}px Arial`;
+          lines = [];
+          let line = "";
+          for (const word of words) {
+            const candidate = line ? `${line} ${word}` : word;
+            if (ctx.measureText(candidate).width <= maxWidth) line = candidate;
+            else { if (line) lines.push(line); line = word; }
+          }
+          if (line) lines.push(line);
+          if (lines.length <= maxLines) break;
+          fontSize -= 2;
+        }
+        if (lines.length > maxLines) {
+          lines = lines.slice(0, maxLines);
+          let last = lines[maxLines - 1];
+          while (ctx.measureText(`${last}…`).width > maxWidth && last.length > 1) last = last.slice(0, -1);
+          lines[maxLines - 1] = `${last}…`;
+        }
+        lines.forEach((line, index) => ctx.fillText(line, x, y + index * (fontSize + 6)));
+      };
       const signature = `${score.home}-${score.away}-${clock}-${eventText(event)}`;
       if (signature === lastScoreSignature) return;
       lastScoreSignature = signature;
@@ -541,12 +597,11 @@ export function WebXRExperience() {
       ctx.font = "700 18px Arial";
       ctx.fillText(`FLUXO DE EVENTOS  •  DISCIPLINA ${cards.length}  •  SUBSTITUIÇÕES ${substitutions.length}`, 78, 471);
       ctx.fillStyle = "#ecfff7";
-      ctx.font = "800 25px Arial";
       const label = translatePtBR(eventText(event)).slice(0, 72) || translatePtBR(matchData?.status) || "REPLAY";
-      ctx.fillText(label, 78, 519);
+      wrappedText(label, 78, 508, 850, 2);
       ctx.fillStyle = "#25f3a4";
       ctx.font = "600 19px Arial";
-      ctx.fillText(`${event?.minute ?? 0}'  •  SPORTMONKS / SUPABASE`, 78, 558);
+      ctx.fillText(`${event?.minute ?? 0}'  •  SPORTMONKS / SUPABASE`, 78, 575);
       texture.needsUpdate = true;
     };
 
@@ -571,7 +626,7 @@ export function WebXRExperience() {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-      const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.014, vertexColors: true, transparent: true, opacity: 0.95 }));
+      const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.009, vertexColors: true, transparent: true, opacity: 0.95 }));
       points.userData.birth = nowSeconds;
       points.userData.velocities = velocities;
       pitch.add(points);
@@ -738,7 +793,7 @@ export function WebXRExperience() {
       pitch.visible = true;
       pitch.matrix.copy(reticle.matrix);
       pitch.matrix.decompose(pitch.position, pitch.quaternion, pitch.scale);
-      pitch.scale.setScalar(0.68);
+      pitch.scale.setScalar(0.55);
       pitch.position.y += 0.025;
       setPlaced(true);
       setMessage("Campo posicionado. O hit-test foi encerrado para esta sessão.");
