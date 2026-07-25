@@ -1136,12 +1136,36 @@ export function WebXRExperience() {
         .sort((a, b) => (a.formation_position ?? 99) - (b.formation_position ?? 99));
       const orderedLineup = [...homePlayers, ...awayPlayers];
       const activePlayerID = progress < 0.55 ? current?.provider_player_id : next?.provider_player_id;
+      const actionTeamID = current?.provider_team_id ?? next?.provider_team_id;
+      const highPressureAction = /SHOT|GOAL|ATTEMPT|SAVE|CORNER/.test(eventText(current));
+      const sentOffPlayerIDs = new Set<string>();
+      timeline
+        .filter((item) => (item.minute ?? 999) <= matchMinute)
+        .filter((item) => /RED[\s_-]?CARD|YELLOW.*RED|SECOND YELLOW|2ND YELLOW/.test(eventText(item)))
+        .forEach((item) => {
+          if (item.provider_player_id) {
+            sentOffPlayerIDs.add(item.provider_player_id);
+            return;
+          }
+          const eventPlayerName = item.raw?.player_name?.trim().toLocaleLowerCase();
+          if (!eventPlayerName) return;
+          const matchedPlayer = lineupRef.current.find((candidate) => {
+            const lineupName = candidate.player_name.trim().toLocaleLowerCase();
+            return lineupName === eventPlayerName
+              || lineupName.includes(eventPlayerName)
+              || eventPlayerName.includes(lineupName);
+          });
+          if (matchedPlayer) sentOffPlayerIDs.add(matchedPlayer.provider_player_id);
+        });
       players.forEach((player, index) => {
         const base = player.userData.basePosition as THREE.Vector3;
         const phase = nowSeconds * (1.1 + (index % 3) * 0.08) + index * 0.73;
         const lineupPlayer = orderedLineup[index];
+        const wasSentOff = !!lineupPlayer && sentOffPlayerIDs.has(lineupPlayer.provider_player_id);
+        player.visible = !wasSentOff;
+        if (wasSentOff) return;
         const isHomePlayer = lineupPlayer?.provider_team_id === matchData?.provider_home_team_id;
-        const teamHasAction = lineupPlayer?.provider_team_id === current?.provider_team_id;
+        const teamHasAction = lineupPlayer?.provider_team_id === actionTeamID;
         const teamDirection = isHomePlayer ? 1 : -1;
         const ballSideAdvance = THREE.MathUtils.clamp(ball.position.x * teamDirection, -0.45, 0.45);
         const blockShift = teamHasAction
@@ -1149,8 +1173,32 @@ export function WebXRExperience() {
           : ball.position.x * 0.13;
         const compactX = teamHasAction ? 0.04 : 0.09;
         const compactZ = teamHasAction ? 0.10 : 0.18;
-        const tacticalX = base.x + blockShift + (ball.position.x - base.x) * compactX + Math.sin(phase) * 0.014;
-        const tacticalZ = base.z + (ball.position.z - base.z) * compactZ + Math.cos(phase * 0.81) * 0.012;
+        let tacticalX = base.x + blockShift + (ball.position.x - base.x) * compactX + Math.sin(phase) * 0.014;
+        let tacticalZ = base.z + (ball.position.z - base.z) * compactZ + Math.cos(phase * 0.81) * 0.012;
+        if (highPressureAction) {
+          const teamIndex = isHomePlayer ? index : index - homePlayers.length;
+          const ownGoalSide = -teamDirection;
+          const attackingRoleX = teamIndex === 0
+            ? ownGoalSide * 0.38
+            : teamIndex <= 4
+              ? teamDirection * 0.08
+              : teamIndex <= 7
+                ? teamDirection * 0.28
+                : teamDirection * 0.43;
+          const defendingRoleX = teamIndex === 0
+            ? ownGoalSide * 0.50
+            : teamIndex <= 4
+              ? ownGoalSide * 0.39
+              : teamIndex <= 7
+                ? ownGoalSide * 0.25
+                : ownGoalSide * 0.08;
+          const pressureTargetX = teamHasAction ? attackingRoleX : defendingRoleX;
+          const pressureTargetZ = teamHasAction
+            ? THREE.MathUtils.lerp(base.z, ball.position.z, teamIndex >= 5 ? 0.58 : 0.30)
+            : THREE.MathUtils.lerp(base.z, ball.position.z, teamIndex === 0 ? 0.18 : 0.48);
+          tacticalX = THREE.MathUtils.lerp(tacticalX, pressureTargetX, 0.88);
+          tacticalZ = THREE.MathUtils.lerp(tacticalZ, pressureTargetZ, 0.76);
+        }
         const isActive = orderedLineup[index]?.provider_player_id === activePlayerID;
         const targetX = THREE.MathUtils.clamp(isActive ? THREE.MathUtils.lerp(tacticalX, ball.position.x, 0.76) : tacticalX, -0.54, 0.54);
         const targetZ = THREE.MathUtils.clamp(isActive ? THREE.MathUtils.lerp(tacticalZ, ball.position.z, 0.76) : tacticalZ, -0.30, 0.30);
