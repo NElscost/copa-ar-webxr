@@ -15,6 +15,8 @@ type MatchRow = {
   away_name: string | null;
   home_code: string | null;
   away_code: string | null;
+  home_logo_url: string | null;
+  away_logo_url: string | null;
   provider_home_team_id: string | null;
   provider_away_team_id: string | null;
   home_score: number;
@@ -210,36 +212,25 @@ function createPitch() {
     group.add(player);
   });
 
-  const ballCanvas = document.createElement("canvas");
-  ballCanvas.width = 256;
-  ballCanvas.height = 128;
-  const ballContext = ballCanvas.getContext("2d");
-  if (ballContext) {
-    ballContext.fillStyle = "#f5f5ee";
-    ballContext.fillRect(0, 0, 256, 128);
-    ballContext.fillStyle = "#111713";
-    for (let row = 0; row < 3; row++) {
-      for (let column = 0; column < 6; column++) {
-        const x = column * 48 + (row % 2) * 24;
-        const y = 20 + row * 45;
-        ballContext.beginPath();
-        for (let side = 0; side < 5; side++) {
-          const angle = -Math.PI / 2 + side * Math.PI * 2 / 5;
-          const px = x + Math.cos(angle) * 10;
-          const py = y + Math.sin(angle) * 10;
-          side ? ballContext.lineTo(px, py) : ballContext.moveTo(px, py);
-        }
-        ballContext.closePath();
-        ballContext.fill();
-      }
-    }
-  }
-  const ballTexture = new THREE.CanvasTexture(ballCanvas);
-  ballTexture.colorSpace = THREE.SRGBColorSpace;
-  const ball = new THREE.Mesh(
-    new THREE.SphereGeometry(0.022, 24, 16),
-    new THREE.MeshStandardMaterial({ map: ballTexture, roughness: 0.62 }),
-  );
+  const ball = new THREE.Group();
+  ball.add(new THREE.Mesh(
+    new THREE.SphereGeometry(0.018, 28, 20),
+    new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.42, metalness: 0 }),
+  ));
+  const patchDirections = [
+    [0, 1, 0], [0, -1, 0], [1, 0.15, 0], [-1, -0.10, 0],
+    [0.15, 0.10, 1], [-0.15, -0.08, -1], [0.62, 0.62, 0.46],
+    [-0.56, 0.58, -0.52], [0.48, -0.56, -0.64], [-0.52, -0.60, 0.50],
+  ];
+  const patchGeometry = new THREE.SphereGeometry(0.0046, 12, 8);
+  const patchMaterial = new THREE.MeshStandardMaterial({ color: 0x080a09, roughness: 0.52, metalness: 0 });
+  patchDirections.forEach(([x, y, z]) => {
+    const normal = new THREE.Vector3(x, y, z).normalize();
+    const patch = new THREE.Mesh(patchGeometry, patchMaterial);
+    patch.position.copy(normal.multiplyScalar(0.0172));
+    patch.scale.set(1, 0.42, 1);
+    ball.add(patch);
+  });
   ball.position.set(0.04, 0.05, -0.03);
   group.add(ball);
 
@@ -376,7 +367,7 @@ export function WebXRExperience() {
       if (syncError) console.warn("Não foi possível atualizar a partida selecionada", syncError);
       const { data, error } = await supabase
         .from("football_matches")
-        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,home_logo_url,away_logo_url,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
         .eq("provider_fixture_id", fixtureID)
         .maybeSingle();
       if (!active || error || !data) return;
@@ -393,7 +384,7 @@ export function WebXRExperience() {
     const fetchFixtures = async () => {
       const { data } = await supabase
         .from("football_matches")
-        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,home_logo_url,away_logo_url,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
         .order("starts_at", { ascending: false })
         .limit(104);
       if (active && data) setFixtures(data as MatchRow[]);
@@ -402,7 +393,7 @@ export function WebXRExperience() {
     const fetchLatest = async () => {
       const { data, error } = await supabase
         .from("football_matches")
-        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
+        .select("provider_fixture_id,status,status_code,minute,clock,home_name,away_name,home_code,away_code,home_logo_url,away_logo_url,provider_home_team_id,provider_away_team_id,home_score,away_score,last_synced_at,starts_at")
         .order(selectedFixtureRef.current ? "starts_at" : "last_synced_at", { ascending: false })
         .match(selectedFixtureRef.current ? { provider_fixture_id: selectedFixtureRef.current } : {})
         .limit(1)
@@ -526,6 +517,7 @@ export function WebXRExperience() {
     let lastScoreSignature = "";
     let lastPlaybackEventSignature = "";
     let substitutionVisibleUntil = 0;
+    const teamLogoCache = new Map<string, HTMLImageElement>();
 
     const eventText = (event?: TimelineItem) =>
       [event?.item_type, event?.title, event?.detail].filter(Boolean).join(" ").toUpperCase();
@@ -595,7 +587,7 @@ export function WebXRExperience() {
         }
         lines.forEach((line, index) => ctx.fillText(line, x, y + index * (fontSize + 6)));
       };
-      const signature = `${score.home}-${score.away}-${clock}-${eventText(event)}`;
+      const signature = `${score.home}-${score.away}-${clock}-${eventText(event)}-${matchData?.home_logo_url}-${matchData?.away_logo_url}`;
       if (signature === lastScoreSignature) return;
       lastScoreSignature = signature;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -619,24 +611,43 @@ export function WebXRExperience() {
       ctx.font = "800 42px monospace";
       ctx.fillText(clock, 850, 65);
 
-      const teamCard = (x: number, code: string, name: string, score: number, accent: string) => {
+      const teamCard = (x: number, code: string, name: string, score: number, accent: string, logoURL?: string | null) => {
         ctx.fillStyle = "rgba(11, 32, 37, .92)";
         ctx.fillRect(x, 145, 430, 112);
         ctx.fillStyle = accent;
         ctx.fillRect(x, 145, 430, 5);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(x + 57, 201, 35, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "rgba(255,255,255,.10)";
+        ctx.fillRect(x + 22, 166, 70, 70);
+        const cachedLogo = logoURL ? teamLogoCache.get(logoURL) : undefined;
+        if (cachedLogo?.complete && cachedLogo.naturalWidth) {
+          ctx.drawImage(cachedLogo, x + 25, 169, 64, 64);
+        } else if (logoURL && !cachedLogo) {
+          const image = new Image();
+          image.crossOrigin = "anonymous";
+          image.onload = () => { lastScoreSignature = ""; };
+          image.onerror = () => { lastScoreSignature = ""; };
+          image.src = logoURL;
+          teamLogoCache.set(logoURL, image);
+        }
+        ctx.restore();
         ctx.textAlign = "left";
         ctx.font = "800 34px Arial";
-        ctx.fillText(code, x + 25, 190);
+        ctx.fillStyle = "#ecfff7";
+        ctx.fillText(code, x + 110, 190);
         ctx.fillStyle = "#8ba69c";
         ctx.font = "600 17px Arial";
-        ctx.fillText(translatePtBR(name).toUpperCase().slice(0, 24), x + 25, 227);
+        ctx.fillText(translatePtBR(name).toUpperCase().slice(0, 19), x + 110, 227);
         ctx.fillStyle = accent;
         ctx.textAlign = "right";
         ctx.font = "900 68px Arial";
         ctx.fillText(String(score), x + 396, 203);
       };
-      teamCard(54, matchData?.home_code ?? "CAS", matchData?.home_name ?? "Casa", score.home, "#65c9ff");
-      teamCard(540, matchData?.away_code ?? "FOR", matchData?.away_name ?? "Fora", score.away, "#ffc945");
+      teamCard(54, matchData?.home_code ?? "CAS", matchData?.home_name ?? "Casa", score.home, "#65c9ff", matchData?.home_logo_url);
+      teamCard(540, matchData?.away_code ?? "FOR", matchData?.away_name ?? "Fora", score.away, "#ffc945", matchData?.away_logo_url);
 
       const visible = timelineRef.current.filter((item) => (item.minute ?? 999) <= matchMinute);
       const homeEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_home_team_id).length;
