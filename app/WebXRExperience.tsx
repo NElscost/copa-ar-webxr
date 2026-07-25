@@ -100,7 +100,7 @@ function createPitch() {
     turfMaterial.needsUpdate = true;
   });
   const base = new THREE.Mesh(
-    new THREE.BoxGeometry(1.18, 0.045, 0.70),
+    new THREE.BoxGeometry(1.18, 0.012, 0.70),
     turfMaterial,
   );
   base.receiveShadow = true;
@@ -110,7 +110,7 @@ function createPitch() {
     new THREE.BoxGeometry(1.22, 0.012, 0.78),
     new THREE.MeshBasicMaterial({ color: 0x21f6a3, transparent: true, opacity: 0.16 }),
   );
-  glow.position.y = -0.02;
+  glow.position.y = -0.012;
   group.add(glow);
 
   addLine(group, 1.18, 0.003, 0, -0.35);
@@ -290,7 +290,8 @@ function createPitch() {
     const height = 0.036;
     const depth = 0.032;
     const post = 0.004;
-    goal.position.set(side * 0.59, 0.023, 0);
+    // Os postes ficam sobre a linha de fundo; somente a rede avança para fora.
+    goal.position.set(side * 0.59, 0.018, 0);
     addGoalPart(goal, [post, height, post], [0, height / 2, -width / 2]);
     addGoalPart(goal, [post, height, post], [0, height / 2, width / 2]);
     addGoalPart(goal, [post, post, width + post], [0, height, 0]);
@@ -658,36 +659,58 @@ export function WebXRExperience() {
       const liveTempo = recentBuckets.reduce((sum, value) => sum + value, 0);
       const statPanel = (x: number, title: string, value: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .88)";
-        ctx.fillRect(x, 286, 214, 116);
+        ctx.fillRect(x, 286, 286, 116);
         ctx.fillStyle = accent;
-        ctx.fillRect(x, 286, 214, 4);
+        ctx.fillRect(x, 286, 286, 4);
         ctx.textAlign = "left";
         ctx.fillStyle = "#89a79b";
         ctx.font = "700 15px Arial";
         ctx.fillText(title, x + 20, 325);
         ctx.fillStyle = "#ecfff7";
-        ctx.font = "800 22px monospace";
+        ctx.font = "800 20px monospace";
         ctx.fillText(value, x + 20, 369);
       };
       statPanel(54, "RITMO AO VIVO", `${liveTempo} • ${recentBuckets.slice(-4).join(" ")}`, "#25f3a4");
-      statPanel(282, "ESTATÍSTICAS", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])} CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
-      statPanel(510, "PERFIL DE CHUTES", `ALV ${stat(homeID, ["ON TARGET"])}:${stat(awayID, ["ON TARGET"])} ESC ${stat(homeID, ["CORNERS"])}:${stat(awayID, ["CORNERS"])}`, "#ffc945");
-      statPanel(738, "DISCIPLINA", `F ${fouls}  A ${yellow}  V ${red}`, "#ff6d72");
+      statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])}  CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
+      statPanel(684, "PERFIL DE CHUTES", `ALV ${stat(homeID, ["ON TARGET"])}:${stat(awayID, ["ON TARGET"])}  ESC ${stat(homeID, ["CORNERS"])}:${stat(awayID, ["CORNERS"])}`, "#ffc945");
 
-      ctx.fillStyle = "rgba(9, 27, 31, .94)";
-      ctx.fillRect(54, 430, 916, 156);
-      ctx.fillStyle = "#00dcff";
-      ctx.fillRect(54, 430, 916, 4);
-      ctx.textAlign = "left";
-      ctx.fillStyle = "#89a79b";
-      ctx.font = "700 18px Arial";
-      ctx.fillText(`FLUXO DE EVENTOS  •  DISCIPLINA ${cards.length}  •  SUBSTITUIÇÕES ${substitutions.length}`, 78, 471);
-      ctx.fillStyle = "#ecfff7";
+      const dashboardPanel = (x: number, title: string, accent: string) => {
+        ctx.fillStyle = "rgba(9, 27, 31, .94)";
+        ctx.fillRect(x, 430, 286, 168);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, 430, 286, 4);
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#89a79b";
+        ctx.font = "700 15px Arial";
+        ctx.fillText(title, x + 18, 464);
+      };
+      dashboardPanel(54, "FLUXO DE EVENTOS", "#00dcff");
+      dashboardPanel(369, "JOGADOR DE IMPACTO", "#25f3a4");
+      dashboardPanel(684, "DISCIPLINA", "#ff6d72");
+
       const label = translatePtBR(eventText(event)).slice(0, 72) || translatePtBR(matchData?.status) || "REPLAY";
-      wrappedText(label, 78, 508, 850, 2);
+      ctx.fillStyle = "#ecfff7";
+      wrappedText(label, 72, 500, 248, 3);
       ctx.fillStyle = "#25f3a4";
-      ctx.font = "600 19px Arial";
-      ctx.fillText(`${event?.minute ?? 0}'  •  SPORTMONKS / SUPABASE`, 78, 575);
+      ctx.font = "600 16px Arial";
+      ctx.fillText(`${event?.minute ?? 0}' • ${substitutions.length} SUB.`, 72, 578);
+
+      const impactPlayer = lineupRef.current.find((player) => player.provider_player_id === event?.provider_player_id)
+        ?? lineupRef.current.find((player) => player.is_starter);
+      ctx.fillStyle = "#ecfff7";
+      ctx.font = "800 21px Arial";
+      wrappedText((impactPlayer?.player_name ?? "AGUARDANDO EVENTO").toUpperCase(), 387, 505, 246, 2);
+      ctx.fillStyle = "#25f3a4";
+      ctx.font = "700 17px monospace";
+      ctx.fillText(`#${impactPlayer?.jersey_number ?? "–"}  •  ${event?.minute ?? 0}'`, 387, 570);
+
+      ctx.fillStyle = "#ecfff7";
+      ctx.font = "800 20px monospace";
+      ctx.fillText(`FALTAS       ${fouls}`, 702, 505);
+      ctx.fillStyle = "#ffd447";
+      ctx.fillText(`AMARELOS     ${yellow}`, 702, 540);
+      ctx.fillStyle = "#ff5b62";
+      ctx.fillText(`VERMELHOS    ${red}`, 702, 575);
       texture.needsUpdate = true;
     };
 
