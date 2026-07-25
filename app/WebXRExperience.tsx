@@ -697,13 +697,20 @@ export function WebXRExperience() {
       const visible = timelineRef.current.filter((item) => (item.minute ?? 999) <= matchMinute);
       const homeEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_home_team_id).length;
       const awayEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_away_team_id).length;
+      const isShot = (item: TimelineItem) => isGoalEvent(item) || /\b(SHOT|CHUTE)\b/.test(eventText(item));
+      const shotHome = visible.filter((item) =>
+        item.provider_team_id === matchData?.provider_home_team_id && isShot(item)
+      ).length;
+      const shotAway = visible.filter((item) =>
+        item.provider_team_id === matchData?.provider_away_team_id && isShot(item)
+      ).length;
+      const eventTotal = homeEvents + awayEvents;
+      const possessionHome = eventTotal ? Math.round(homeEvents / eventTotal * 100) : 50;
+      const possessionAway = 100 - possessionHome;
       const substitutions = visible.filter((item) => /SUBSTIT/.test(eventText(item)));
       const fouls = visible.filter((item) => /FOUL/.test(eventText(item))).length;
       const yellow = visible.filter((item) => /YELLOW/.test(eventText(item))).length;
       const red = visible.filter((item) => /RED CARD/.test(eventText(item))).length;
-      const stat = (teamID: string | null | undefined, names: string[]) => statisticsRef.current.find((row) =>
-        row.provider_team_id === teamID && names.some((name) => row.stat_type.toUpperCase().includes(name))
-      )?.stat_value ?? "–";
       const homeID = matchData?.provider_home_team_id;
       const awayID = matchData?.provider_away_team_id;
       const recentBuckets = Array.from({ length: 9 }, (_, index) => {
@@ -726,23 +733,19 @@ export function WebXRExperience() {
         }
       };
       statPanel(54, "RITMO AO VIVO", "", "#25f3a4", false);
-      statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])}  CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
+      statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${possessionHome}%:${possessionAway}%  CH ${shotHome}:${shotAway}`, "#65c9ff");
       statPanel(684, "PERFIL DE CHUTES", "", "#ffc945", false);
-      const numberStat = (teamID: string | null | undefined, names: string[]) =>
-        Number.parseFloat(String(stat(teamID, names)).replace(/[^\d.-]/g, "")) || 0;
       const maxTempo = Math.max(1, ...recentBuckets);
       recentBuckets.forEach((value, index) => {
         const height = 8 + value / maxTempo * 54;
         ctx.fillStyle = index % 2 ? "#65c9ff" : "#25f3a4";
         ctx.fillRect(72 + index * 27, 394 - height, 19, height);
       });
-      const shotHome = numberStat(homeID, ["SHOTS TOTAL", "SHOTS"]);
-      const shotAway = numberStat(awayID, ["SHOTS TOTAL", "SHOTS"]);
       const shotMax = Math.max(1, shotHome, shotAway);
       ctx.fillStyle = "#65c9ff";
-      ctx.fillRect(704, 345, Math.max(12, shotHome / shotMax * 238), 19);
+      ctx.fillRect(704, 345, shotHome ? Math.max(12, shotHome / shotMax * 238) : 0, 19);
       ctx.fillStyle = "#ffc945";
-      ctx.fillRect(704, 375, Math.max(12, shotAway / shotMax * 238), 19);
+      ctx.fillRect(704, 375, shotAway ? Math.max(12, shotAway / shotMax * 238) : 0, 19);
 
       const dashboardPanel = (x: number, title: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .94)";
@@ -818,7 +821,7 @@ export function WebXRExperience() {
       const durations: number[] = [];
       const palette = [new THREE.Color(0x65c9ff), new THREE.Color(0xffffff), new THREE.Color(0xffc945), new THREE.Color(0x25f3a4)];
       const geometry = new THREE.BoxGeometry(0.012, 0.0014, 0.004);
-      const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, vertexColors: true });
+      const material = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
       const confetti = new THREE.InstancedMesh(geometry, material, count);
       confetti.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       const matrix = new THREE.Matrix4();
