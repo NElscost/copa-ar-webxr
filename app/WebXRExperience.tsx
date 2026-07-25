@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { createClient } from "@supabase/supabase-js";
+import { translateEvent, ui, type CopyKey, type Locale } from "./i18n";
 
 type XRStatus = "checking" | "ready" | "unsupported" | "active";
 type MatchRow = {
@@ -56,25 +57,6 @@ type MatchStatistic = {
   team_name: string | null;
   stat_type: string;
   stat_value: string | null;
-};
-
-const translatePtBR = (value: string | null | undefined) => {
-  if (!value) return "";
-  const replacements: Array<[RegExp, string]> = [
-    [/AFTER EXTRA TIME/gi, "APÓS PRORROGAÇÃO"], [/FULL TIME/gi, "FIM DE JOGO"],
-    [/HALF TIME/gi, "INTERVALO"], [/NOT STARTED/gi, "NÃO INICIADA"], [/LIVE/gi, "AO VIVO"],
-    [/SUBSTITUTION/gi, "SUBSTITUIÇÃO"], [/YELLOW CARD/gi, "CARTÃO AMARELO"], [/RED CARD/gi, "CARTÃO VERMELHO"],
-    [/GOAL KICK/gi, "TIRO DE META"], [/GOAL/gi, "GOL"], [/FREE KICK/gi, "TIRO LIVRE"],
-    [/CORNER/gi, "ESCANTEIO"], [/OFFSIDE/gi, "IMPEDIMENTO"], [/FOUL/gi, "FALTA"],
-    [/SHOT BLOCKED/gi, "CHUTE BLOQUEADO"], [/SHOT MISSED/gi, "CHUTE PARA FORA"], [/SHOT/gi, "CHUTE"],
-    [/SAVE/gi, "DEFESA"], [/PENALTY/gi, "PÊNALTI"], [/KICK-OFF/gi, "INÍCIO DE JOGO"],
-    [/WINS A /gi, "GANHA UM "], [/COMMITTED BY/gi, "COMETIDA POR"], [/COMMITS A /gi, "COMETE UMA "],
-    [/DEFENSIVE HALF/gi, "CAMPO DE DEFESA"], [/ATTACKING HALF/gi, "CAMPO DE ATAQUE"],
-    [/THE REFEREE IS/gi, "O ÁRBITRO É"], [/FOR /gi, "PARA "],
-    [/SPAIN/gi, "ESPANHA"], [/JAPAN/gi, "JAPÃO"], [/GERMANY/gi, "ALEMANHA"], [/ENGLAND/gi, "INGLATERRA"],
-    [/Left foot shot/gi, "Chute de pé esquerdo"], [/Right foot shot/gi, "Chute de pé direito"],
-  ];
-  return replacements.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), value);
 };
 
 const supabase = createClient(
@@ -351,12 +333,14 @@ function createPitch() {
 export function WebXRExperience() {
   const mountRef = useRef<HTMLDivElement>(null);
   const startARRef = useRef<() => void>(() => undefined);
+  const [locale, setLocale] = useState<Locale>("en");
+  const localeRef = useRef<Locale>("en");
   const [status, setStatus] = useState<XRStatus>("checking");
-  const [message, setMessage] = useState("Verificando os recursos WebXR…");
+  const [messageKey, setMessageKey] = useState<CopyKey>("checking");
   const [placed, setPlaced] = useState(false);
   const [match, setMatch] = useState<MatchRow | null>(null);
   const [fixtures, setFixtures] = useState<MatchRow[]>([]);
-  const [dataStatus, setDataStatus] = useState("CONECTANDO AO SUPABASE");
+  const [dataStatusKey, setDataStatusKey] = useState<CopyKey>("connecting");
   const matchRef = useRef<MatchRow | null>(null);
   const timelineRef = useRef<TimelineItem[]>([]);
   const lineupRef = useRef<LineupPlayer[]>([]);
@@ -367,6 +351,10 @@ export function WebXRExperience() {
   const selectMatchRef = useRef<(fixtureID: string) => Promise<void>>(async () => undefined);
 
   useEffect(() => { matchRef.current = match; }, [match]);
+  useEffect(() => {
+    localeRef.current = locale;
+    document.documentElement.lang = locale === "pt" ? "pt-BR" : locale;
+  }, [locale]);
 
   useEffect(() => {
     let active = true;
@@ -399,7 +387,7 @@ export function WebXRExperience() {
 
     const selectMatch = async (fixtureID: string) => {
       selectedFixtureRef.current = fixtureID;
-      setDataStatus("SINCRONIZANDO PARTIDA");
+      setDataStatusKey("syncing");
       const { error: syncError } = await supabase.functions.invoke("sync-sportmonks-live", {
         body: { mode: "fixture", fixtureId: fixtureID, includeProfile: "dashboard" },
       });
@@ -411,12 +399,12 @@ export function WebXRExperience() {
         .eq("provider_fixture_id", fixtureID)
         .maybeSingle();
       if (!active || error || !data) return;
-      setDataStatus("CARREGANDO PLAYBACK");
+      setDataStatusKey("loading");
       await loadPlayback(fixtureID);
       if (active && selectedFixtureRef.current === fixtureID) {
         matchRef.current = data as MatchRow;
         setMatch(data as MatchRow);
-        setDataStatus(timelineRef.current.length ? "PLAYBACK PRONTO" : "SEM DADOS DE PLAYBACK");
+        setDataStatusKey(timelineRef.current.length ? "ready" : "noPlayback");
       }
     };
     selectMatchRef.current = selectMatch;
@@ -441,14 +429,14 @@ export function WebXRExperience() {
       if (!active) return;
       if (error) {
         console.error(error);
-        setDataStatus("SUPABASE INDISPONÍVEL");
+        setDataStatusKey("unavailable");
       } else if (data) {
         if (data.provider_fixture_id) await loadPlayback(data.provider_fixture_id);
         matchRef.current = data as MatchRow;
         setMatch(data as MatchRow);
-        setDataStatus("DADOS AO VIVO");
+        setDataStatusKey("liveData");
       } else {
-        setDataStatus("AGUARDANDO PARTIDA");
+        setDataStatusKey("waiting");
       }
     };
 
@@ -471,7 +459,7 @@ export function WebXRExperience() {
           const changed = payload.new as MatchRow;
           if (active && payload.new && Object.keys(payload.new).length && (!selectedFixtureRef.current || changed.provider_fixture_id === selectedFixtureRef.current)) {
             setMatch(payload.new as MatchRow);
-            setDataStatus("ATUALIZADO AGORA");
+            setDataStatusKey("updated");
             const fixtureID = (payload.new as MatchRow).provider_fixture_id;
             if (fixtureID) void loadPlayback(fixtureID);
           }
@@ -479,7 +467,7 @@ export function WebXRExperience() {
       )
       .subscribe((channelStatus) => {
         if (!active) return;
-        if (channelStatus === "SUBSCRIBED") setDataStatus("DADOS AO VIVO");
+        if (channelStatus === "SUBSCRIBED") setDataStatusKey("liveData");
       });
     const timelineChannel = supabase
       .channel("copa-ar-live-timeline")
@@ -665,10 +653,11 @@ export function WebXRExperience() {
       ctx.fillStyle = "#ecfff7";
       ctx.font = "800 30px Arial";
       ctx.textAlign = "left";
-      ctx.fillText("CONTROLE DA PARTIDA", 54, 54);
+      const activeLocale = localeRef.current;
+      ctx.fillText(ui(activeLocale, "matchControl"), 54, 54);
       ctx.fillStyle = "#7f9c91";
       ctx.font = "600 18px Arial";
-      ctx.fillText(translatePtBR(matchData?.status).toUpperCase() || "REPLAY", 54, 88);
+      ctx.fillText(translateEvent(matchData?.status, activeLocale).toUpperCase() || "REPLAY", 54, 88);
 
       ctx.fillStyle = "#0d082a";
       ctx.fillRect(728, 22, 244, 86);
@@ -706,7 +695,7 @@ export function WebXRExperience() {
         ctx.fillText(code, x + 110, 190);
         ctx.fillStyle = "#8ba69c";
         ctx.font = "600 17px Arial";
-        ctx.fillText(translatePtBR(name).toUpperCase().slice(0, 19), x + 110, 227);
+        ctx.fillText(translateEvent(name, activeLocale).toUpperCase().slice(0, 19), x + 110, 227);
         ctx.fillStyle = accent;
         ctx.textAlign = "right";
         ctx.font = "900 68px Arial";
@@ -753,9 +742,9 @@ export function WebXRExperience() {
           ctx.fillText(value, x + 20, 369);
         }
       };
-      statPanel(54, "RITMO AO VIVO", "", "#25f3a4", false);
-      statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${possessionHome}%:${possessionAway}%  CH ${shotHome}:${shotAway}`, "#65c9ff");
-      statPanel(684, "MAPA DE CALOR", "", "#ffc945", false);
+      statPanel(54, ui(activeLocale, "liveTempo"), "", "#25f3a4", false);
+      statPanel(369, ui(activeLocale, "teamStats"), `POS ${possessionHome}%:${possessionAway}%  SH ${shotHome}:${shotAway}`, "#65c9ff");
+      statPanel(684, ui(activeLocale, "heatmap"), "", "#ffc945", false);
       const maxTempo = Math.max(1, ...recentBuckets);
       recentBuckets.forEach((value, index) => {
         const height = 8 + value / maxTempo * 54;
@@ -803,16 +792,16 @@ export function WebXRExperience() {
         ctx.font = "700 15px Arial";
         ctx.fillText(title, x + 18, 464);
       };
-      dashboardPanel(54, "FLUXO DE EVENTOS", "#00dcff");
-      dashboardPanel(369, "JOGADOR DE IMPACTO", "#25f3a4");
-      dashboardPanel(684, "DISCIPLINA", "#ff6d72");
+      dashboardPanel(54, ui(activeLocale, "eventFlow"), "#00dcff");
+      dashboardPanel(369, ui(activeLocale, "impactPlayer"), "#25f3a4");
+      dashboardPanel(684, ui(activeLocale, "discipline"), "#ff6d72");
 
-      const label = translatePtBR(eventText(event)).slice(0, 72) || translatePtBR(matchData?.status) || "REPLAY";
+      const label = translateEvent(eventText(event), activeLocale).slice(0, 72) || translateEvent(matchData?.status, activeLocale) || "REPLAY";
       ctx.fillStyle = "#ecfff7";
       wrappedText(label, 72, 500, 248, 3);
       ctx.fillStyle = "#25f3a4";
       ctx.font = "600 16px Arial";
-      ctx.fillText(`${event?.minute ?? 0}' • ${substitutions.length} SUB.`, 72, 578);
+      ctx.fillText(`${event?.minute ?? 0}' • ${substitutions.length} ${ui(activeLocale, "substitutions")}`, 72, 578);
 
       const impactScores = new Map<string, number>();
       visible.forEach((item) => {
@@ -842,7 +831,7 @@ export function WebXRExperience() {
       ctx.fillStyle = "#ecfff7";
       ctx.font = "800 19px Arial";
       ctx.textAlign = "left";
-      ctx.fillText((impactPlayer?.player_name ?? "AGUARDANDO EVENTOS").toUpperCase().slice(0, 22), 387, 494);
+      ctx.fillText((impactPlayer?.player_name ?? ui(activeLocale, "waitingEvents")).toUpperCase().slice(0, 22), 387, 494);
       ctx.fillStyle = "#89a79b";
       ctx.font = "700 13px Arial";
       ctx.textAlign = "right";
@@ -965,10 +954,10 @@ export function WebXRExperience() {
         ctx.textBaseline = "middle";
         ctx.fillStyle = "#ffffff";
         ctx.font = "900 126px Arial";
-        ctx.fillText("GOL", 512, 112);
+        ctx.fillText(ui(localeRef.current, "goal"), 512, 112);
         ctx.fillStyle = "#25f3a4";
         ctx.font = "800 42px Arial";
-        ctx.fillText((teamName ?? teamCode ?? "TIME").toUpperCase(), 512, 207);
+        ctx.fillText((teamName ?? teamCode ?? ui(localeRef.current, "team")).toUpperCase(), 512, 207);
         texture.needsUpdate = true;
       }
       headline.visible = true;
@@ -1022,8 +1011,8 @@ export function WebXRExperience() {
       const outgoing = byID(event.provider_related_player_id);
       const detail = `${event.detail ?? ""} ${event.raw?.comment ?? ""}`;
       const parsed = detail.match(/:\s*(.+?)\s+comes on for\s+(.+?)(?:\s+due|\.|$)/i);
-      const incomingName = incoming?.player_name ?? event.raw?.player_name ?? parsed?.[1] ?? "JOGADOR ENTRANDO";
-      const outgoingName = outgoing?.player_name ?? event.raw?.related_player_name ?? parsed?.[2] ?? "JOGADOR SAINDO";
+      const incomingName = incoming?.player_name ?? event.raw?.player_name ?? parsed?.[1] ?? ui(localeRef.current, "playerIn");
+      const outgoingName = outgoing?.player_name ?? event.raw?.related_player_name ?? parsed?.[2] ?? ui(localeRef.current, "playerOut");
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "rgba(3, 14, 17, .96)";
       ctx.fillRect(0, 0, 1024, 360);
@@ -1033,12 +1022,12 @@ export function WebXRExperience() {
       ctx.textAlign = "left";
       ctx.fillStyle = "#fff";
       ctx.font = "800 38px Arial";
-      ctx.fillText(`SUBSTITUIÇÃO  ${event.minute ?? 0}'`, 48, 55);
+      ctx.fillText(`${ui(localeRef.current, "substitution")}  ${event.minute ?? 0}'`, 48, 55);
       ctx.fillStyle = "#ff554f";
       ctx.font = "900 30px Arial";
-      ctx.fillText("SAI", 58, 122);
+      ctx.fillText(ui(localeRef.current, "out"), 58, 122);
       ctx.fillStyle = "#43ff88";
-      ctx.fillText("ENTRA", 590, 122);
+      ctx.fillText(ui(localeRef.current, "in"), 590, 122);
       ctx.fillStyle = "rgba(255,255,255,.06)";
       ctx.fillRect(48, 150, 410, 145);
       ctx.fillRect(566, 150, 410, 145);
@@ -1312,7 +1301,7 @@ export function WebXRExperience() {
       pitch.scale.setScalar(0.48);
       pitch.position.y += 0.025;
       setPlaced(true);
-      setMessage("Campo posicionado. O hit-test foi encerrado para esta sessão.");
+      setMessageKey("placed");
 
       hitTestSource?.cancel?.();
       hitTestSource = null;
@@ -1323,9 +1312,9 @@ export function WebXRExperience() {
       if (latestHit.createAnchor) {
         try {
           anchor = await latestHit.createAnchor();
-          setMessage("Campo fixado com WebXR Anchor.");
+          setMessageKey("anchor");
         } catch {
-          setMessage("Campo posicionado por hit-test; anchor não disponível nesta sessão.");
+          setMessageKey("noAnchor");
         }
       }
     };
@@ -1350,7 +1339,7 @@ export function WebXRExperience() {
         hasPlaced = false;
         setPlaced(false);
         setStatus("active");
-        setMessage("Mova a cabeça até o círculo aparecer sobre a mesa. Aperte o gatilho para posicionar.");
+        setMessageKey("placementHelp");
         xrSession.addEventListener("end", () => {
           hitTestSource?.cancel?.();
           xrSession = null;
@@ -1364,11 +1353,11 @@ export function WebXRExperience() {
           pitch.quaternion.identity();
           pitch.scale.setScalar(1);
           setStatus("ready");
-          setMessage("Sessão encerrada. Você pode entrar novamente.");
+          setMessageKey("sessionEnded");
         });
       } catch (error) {
         console.error(error);
-        setMessage("Não foi possível iniciar. Abra por HTTPS no Meta Quest Browser e permita o acesso XR.");
+        setMessageKey("startError");
       }
     };
 
@@ -1376,11 +1365,11 @@ export function WebXRExperience() {
     if (xr) {
       xr.isSessionSupported("immersive-ar").then((supported: boolean) => {
         setStatus(supported ? "ready" : "unsupported");
-        setMessage(supported ? "Quest detectado. Entre no modo passthrough para posicionar o campo." : "Este navegador não oferece WebXR AR. Use o Meta Quest Browser.");
+        setMessageKey(supported ? "questReady" : "unsupported");
       });
     } else {
       setStatus("unsupported");
-      setMessage("Prévia 3D ativa. Para AR, abra este endereço no Meta Quest Browser.");
+      setMessageKey("preview");
     }
 
     renderer.setAnimationLoop((time, frame: any) => {
@@ -1434,27 +1423,38 @@ export function WebXRExperience() {
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
       <header className="topbar">
-        <a className="brand" href="#top" aria-label="Copa AR início">
+        <a className="brand" href="#top" aria-label={ui(locale, "brandAria")}>
           <span className="brand-mark">26</span>
           <span>COPA / AR</span>
         </a>
-          <span className="live-pill"><i /> {dataStatus}</span>
+        <div className="topbar-tools">
+          <label className="language-picker">
+            <span>LANGUAGE</span>
+            <select value={locale} onChange={(event) => setLocale(event.target.value as Locale)}>
+              <option value="en">English</option>
+              <option value="pt">Português</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+            </select>
+          </label>
+          <span className="live-pill"><i /> {ui(locale, dataStatusKey)}</span>
+        </div>
       </header>
 
       <section id="top" className="hero">
         <div className="copy">
-          <p className="eyebrow">A COPA NA SUA MESA</p>
-          <h1>O estádio entra<br />na sua <em>sala.</em></h1>
-          <p className="lede">Uma experiência de futebol em realidade mista feita para o Meta Quest 3. Sem instalar aplicativo: abra, posicione e acompanhe.</p>
+          <p className="eyebrow">{ui(locale, "eyebrow")}</p>
+          <h1>{ui(locale, "headlineA")}<br /><em>{ui(locale, "headlineB")}</em></h1>
+          <p className="lede">{ui(locale, "lede")}</p>
           <div className="actions">
             <button className="primary" onClick={() => startARRef.current()} disabled={status === "checking" || status === "unsupported" || status === "active"}>
-              {status === "active" ? "MODO AR ATIVO" : "ENTRAR EM PASSTHROUGH"}
+              {status === "active" ? ui(locale, "arActive") : ui(locale, "enterAr")}
               <span>↗</span>
             </button>
-            <a className="secondary" href="#como-usar">COMO USAR</a>
+            <a className="secondary" href="#how-to">{ui(locale, "howTo")}</a>
           </div>
           <label className="match-picker">
-            <span>PARTIDA PARA PLAYBACK</span>
+            <span>{ui(locale, "matchPicker")}</span>
             <select
               value={match?.provider_fixture_id ?? ""}
               onChange={(event) => void selectMatchRef.current(event.target.value)}
@@ -1467,7 +1467,7 @@ export function WebXRExperience() {
               ))}
             </select>
           </label>
-          <div className="status" role="status"><span className={`status-dot ${status}`} />{message}</div>
+          <div className="status" role="status"><span className={`status-dot ${status}`} />{ui(locale, messageKey)}</div>
         </div>
 
         <div className="stage-wrap">
@@ -1476,21 +1476,32 @@ export function WebXRExperience() {
             <strong>{match?.home_score ?? 0} <small>{match?.clock ?? (match?.minute != null ? `${match.minute}'` : match?.status_code ?? "SYNC")}</small> {match?.away_score ?? 0}</strong>
             <div className="right"><b>{match?.away_code ?? "BRA"}</b><span>{match?.away_name ?? "Brasil"}</span></div>
           </div>
-          <div className="stage" ref={mountRef} aria-label="Prévia tridimensional do campo" />
+          <div className="stage" ref={mountRef} aria-label={ui(locale, "previewAria")} />
           <div className="stage-label"><span /> HIT-TEST • ANCHOR • PASSTHROUGH</div>
         </div>
       </section>
 
-      <section id="como-usar" className="steps">
-        <article><span>01</span><h2>Abra no Quest</h2><p>Acesse esta página por HTTPS usando o Meta Quest Browser.</p></article>
-        <article><span>02</span><h2>Encontre a mesa</h2><p>Entre em passthrough e mova a cabeça até o retículo verde aparecer.</p></article>
-        <article><span>03</span><h2>Posicione</h2><p>Aperte o gatilho. Um WebXR Anchor manterá o campo preso à superfície.</p></article>
+      <section id="how-to" className="steps">
+        <article><span>01</span><h2>{ui(locale, "step1")}</h2><p>{ui(locale, "step1p")}</p></article>
+        <article><span>02</span><h2>{ui(locale, "step2")}</h2><p>{ui(locale, "step2p")}</p></article>
+        <article><span>03</span><h2>{ui(locale, "step3")}</h2><p>{ui(locale, "step3p")}</p></article>
       </section>
+
+      <aside className="open-source-credit">
+        <div>
+          <p className="eyebrow">OPEN SOURCE</p>
+          <h2>{ui(locale, "creditTitle")}</h2>
+          <p>{ui(locale, "credit")}</p>
+        </div>
+        <a href="https://github.com/dshukertjr/ar-world-cup" target="_blank" rel="noreferrer">
+          {ui(locale, "originalProject")} <span>↗</span>
+        </a>
+      </aside>
 
       <div className="xr-overlay">
         {status === "active" && (
           <div className="xr-hud">
-            <div><b>{match?.home_code ?? "CASA"} × {match?.away_code ?? "FORA"} • PLAYBACK</b><span>{placed ? "CAMPO ANCORADO • PLACAR NO MATCH CONTROL" : "PROCURANDO SUPERFÍCIE"}</span></div>
+            <div><b>{match?.home_code ?? ui(locale, "home")} × {match?.away_code ?? ui(locale, "away")} • PLAYBACK</b><span>{placed ? ui(locale, "anchored") : ui(locale, "searching")}</span></div>
           </div>
         )}
       </div>
