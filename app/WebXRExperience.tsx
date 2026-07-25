@@ -734,18 +734,43 @@ export function WebXRExperience() {
       };
       statPanel(54, "RITMO AO VIVO", "", "#25f3a4", false);
       statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${possessionHome}%:${possessionAway}%  CH ${shotHome}:${shotAway}`, "#65c9ff");
-      statPanel(684, "PERFIL DE CHUTES", "", "#ffc945", false);
+      statPanel(684, "MAPA DE CALOR", "", "#ffc945", false);
       const maxTempo = Math.max(1, ...recentBuckets);
       recentBuckets.forEach((value, index) => {
         const height = 8 + value / maxTempo * 54;
         ctx.fillStyle = index % 2 ? "#65c9ff" : "#25f3a4";
         ctx.fillRect(72 + index * 27, 394 - height, 19, height);
       });
-      const shotMax = Math.max(1, shotHome, shotAway);
-      ctx.fillStyle = "#65c9ff";
-      ctx.fillRect(704, 345, shotHome ? Math.max(12, shotHome / shotMax * 238) : 0, 19);
-      ctx.fillStyle = "#ffc945";
-      ctx.fillRect(704, 375, shotAway ? Math.max(12, shotAway / shotMax * 238) : 0, 19);
+      const heatX = 704;
+      const heatY = 340;
+      const heatWidth = 238;
+      const heatHeight = 54;
+      ctx.fillStyle = "rgba(18, 79, 52, .72)";
+      ctx.fillRect(heatX, heatY, heatWidth, heatHeight);
+      ctx.strokeStyle = "rgba(220,255,239,.46)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(heatX + 0.5, heatY + 0.5, heatWidth - 1, heatHeight - 1);
+      ctx.beginPath();
+      ctx.moveTo(heatX + heatWidth / 2, heatY);
+      ctx.lineTo(heatX + heatWidth / 2, heatY + heatHeight);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(heatX + heatWidth / 2, heatY + heatHeight / 2, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      visible.slice(-80).forEach((item) => {
+        if (!item.provider_team_id) return;
+        const point = eventPosition(item, matchData);
+        const x = heatX + THREE.MathUtils.clamp((point.x + 0.56) / 1.12, 0, 1) * heatWidth;
+        const y = heatY + THREE.MathUtils.clamp((point.z + 0.32) / 0.64, 0, 1) * heatHeight;
+        const isHome = item.provider_team_id === homeID;
+        const gradient = ctx.createRadialGradient(x, y, 1, x, y, isGoalEvent(item) ? 19 : 13);
+        gradient.addColorStop(0, isHome ? "rgba(37,243,164,.48)" : "rgba(255,201,69,.48)");
+        gradient.addColorStop(1, isHome ? "rgba(37,243,164,0)" : "rgba(255,201,69,0)");
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(x, y, isGoalEvent(item) ? 19 : 13, 0, Math.PI * 2);
+        ctx.fill();
+      });
 
       const dashboardPanel = (x: number, title: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .94)";
@@ -1114,14 +1139,29 @@ export function WebXRExperience() {
       players.forEach((player, index) => {
         const base = player.userData.basePosition as THREE.Vector3;
         const phase = nowSeconds * (1.1 + (index % 3) * 0.08) + index * 0.73;
-        const tacticalX = base.x + Math.sin(phase) * 0.025 + ball.position.x * 0.045;
-        const tacticalZ = base.z + Math.cos(phase * 0.81) * 0.022 + ball.position.z * 0.06;
+        const lineupPlayer = orderedLineup[index];
+        const isHomePlayer = lineupPlayer?.provider_team_id === matchData?.provider_home_team_id;
+        const teamHasAction = lineupPlayer?.provider_team_id === current?.provider_team_id;
+        const teamDirection = isHomePlayer ? 1 : -1;
+        const ballSideAdvance = THREE.MathUtils.clamp(ball.position.x * teamDirection, -0.45, 0.45);
+        const blockShift = teamHasAction
+          ? ball.position.x * 0.24 + teamDirection * Math.max(0, ballSideAdvance) * 0.06
+          : ball.position.x * 0.13;
+        const compactX = teamHasAction ? 0.04 : 0.09;
+        const compactZ = teamHasAction ? 0.10 : 0.18;
+        const tacticalX = base.x + blockShift + (ball.position.x - base.x) * compactX + Math.sin(phase) * 0.014;
+        const tacticalZ = base.z + (ball.position.z - base.z) * compactZ + Math.cos(phase * 0.81) * 0.012;
         const isActive = orderedLineup[index]?.provider_player_id === activePlayerID;
-        const targetX = isActive ? THREE.MathUtils.lerp(tacticalX, ball.position.x, 0.72) : tacticalX;
-        const targetZ = isActive ? THREE.MathUtils.lerp(tacticalZ, ball.position.z, 0.72) : tacticalZ;
+        const targetX = THREE.MathUtils.clamp(isActive ? THREE.MathUtils.lerp(tacticalX, ball.position.x, 0.76) : tacticalX, -0.54, 0.54);
+        const targetZ = THREE.MathUtils.clamp(isActive ? THREE.MathUtils.lerp(tacticalZ, ball.position.z, 0.76) : tacticalZ, -0.30, 0.30);
         player.position.x = THREE.MathUtils.lerp(player.position.x, targetX, 0.07);
         player.position.z = THREE.MathUtils.lerp(player.position.z, targetZ, 0.07);
         player.position.y = 0.075 + Math.abs(Math.sin(phase * 3.2)) * (isActive ? 0.012 : 0.004);
+        player.rotation.y = THREE.MathUtils.lerp(
+          player.rotation.y,
+          Math.atan2(ball.position.x - player.position.x, ball.position.z - player.position.z),
+          0.08,
+        );
         player.rotation.z = Math.sin(phase * 2) * 0.08;
       });
 
