@@ -100,7 +100,7 @@ function createPitch() {
     turfMaterial.needsUpdate = true;
   });
   const base = new THREE.Mesh(
-    new THREE.BoxGeometry(1.18, 0.045, 0.74),
+    new THREE.BoxGeometry(1.18, 0.045, 0.70),
     turfMaterial,
   );
   base.receiveShadow = true;
@@ -113,11 +113,11 @@ function createPitch() {
   glow.position.y = -0.02;
   group.add(glow);
 
-  addLine(group, 1.08, 0.009, 0, -0.32);
-  addLine(group, 1.08, 0.009, 0, 0.32);
-  addLine(group, 0.009, 0.65, -0.54, 0);
-  addLine(group, 0.009, 0.65, 0.54, 0);
-  addLine(group, 0.009, 0.65, 0, 0);
+  addLine(group, 1.18, 0.003, 0, -0.35);
+  addLine(group, 1.18, 0.003, 0, 0.35);
+  addLine(group, 0.003, 0.70, -0.59, 0);
+  addLine(group, 0.003, 0.70, 0.59, 0);
+  addLine(group, 0.003, 0.70, 0, 0);
 
   const center = new THREE.Mesh(
     new THREE.RingGeometry(0.105, 0.112, 48),
@@ -127,16 +127,44 @@ function createPitch() {
   center.position.y = 0.025;
   group.add(center);
 
-  [-0.43, 0.43].forEach((x) => {
-    const area = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(0.22, 0.002, 0.36)),
-      new THREE.LineBasicMaterial({ color: 0xd9ffef }),
+  [-1, 1].forEach((side) => {
+    const penaltyX = side * 0.44;
+    addLine(group, 0.30, 0.003, penaltyX, -0.215);
+    addLine(group, 0.30, 0.003, penaltyX, 0.215);
+    addLine(group, 0.003, 0.43, side * 0.29, 0);
+    const goalAreaX = side * 0.52;
+    addLine(group, 0.14, 0.003, goalAreaX, -0.12);
+    addLine(group, 0.14, 0.003, goalAreaX, 0.12);
+    addLine(group, 0.003, 0.24, side * 0.45, 0);
+
+    const spot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.006, 16),
+      new THREE.MeshBasicMaterial({ color: 0xf4fff9, side: THREE.DoubleSide }),
     );
-    area.position.set(x, 0.025, 0);
-    group.add(area);
+    spot.rotation.x = -Math.PI / 2;
+    spot.position.set(side * 0.40, 0.026, 0);
+    group.add(spot);
+
+    const arc = new THREE.Mesh(
+      new THREE.RingGeometry(0.147, 0.153, 24, 1, side < 0 ? -0.72 : Math.PI - 0.72, 1.44),
+      new THREE.MeshBasicMaterial({ color: 0xd9ffef, side: THREE.DoubleSide }),
+    );
+    arc.rotation.x = -Math.PI / 2;
+    arc.position.set(side * 0.40, 0.026, 0);
+    group.add(arc);
   });
 
-  const playerGeometry = new THREE.CapsuleGeometry(0.025, 0.055, 4, 10);
+  const railMaterial = new THREE.MeshBasicMaterial({ color: 0x19f2ff, transparent: true, opacity: 0.72 });
+  const addRail = (width: number, depth: number, x: number, z: number) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(width, 0.012, depth), railMaterial);
+    rail.position.set(x, 0.012, z);
+    group.add(rail);
+  };
+  addRail(1.22, 0.006, 0, -0.37);
+  addRail(1.22, 0.006, 0, 0.37);
+  addRail(0.006, 0.74, -0.61, 0);
+  addRail(0.006, 0.74, 0.61, 0);
+
   const sideFormation = [
     [-0.48, 0], [-0.34, -0.24], [-0.36, -0.08], [-0.36, 0.09], [-0.34, 0.24],
     [-0.17, -0.19], [-0.19, 0], [-0.17, 0.19], [-0.04, -0.19], [-0.02, 0], [-0.04, 0.19],
@@ -145,18 +173,37 @@ function createPitch() {
     ...sideFormation,
     ...sideFormation.map(([x, z]) => [-x, -z]),
   ];
-  const playerMeshes: THREE.Mesh[] = [];
+  const playerMeshes: THREE.Group[] = [];
   formations.forEach(([x, z], index) => {
-    const player = new THREE.Mesh(
-      playerGeometry,
-      new THREE.MeshStandardMaterial({
-        color: index < 11 ? 0x79c9ff : 0xffc945,
-        emissive: index < 11 ? 0x0a4772 : 0x6a3b00,
-        emissiveIntensity: 0.7,
-      }),
+    const tint = index < 11 ? 0x65c9ff : 0xffc945;
+    const player = new THREE.Group();
+    const shadow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.038, 32),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }),
     );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = -0.071;
+    player.add(shadow);
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.023, 0.027, 40),
+      new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: 0.82, side: THREE.DoubleSide }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = -0.069;
+    player.add(ring);
+    const body = new THREE.Mesh(
+      new THREE.ConeGeometry(0.012, 0.025, 20, 1, true),
+      new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: 0.94 }),
+    );
+    body.position.y = -0.047;
+    player.add(body);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.007, 16, 12),
+      new THREE.MeshBasicMaterial({ color: tint }),
+    );
+    head.position.y = -0.028;
+    player.add(head);
     player.position.set(x, 0.075, z);
-    player.castShadow = true;
     player.userData.basePosition = new THREE.Vector3(x, 0.075, z);
     player.userData.playerIndex = index;
     playerMeshes.push(player);
@@ -230,10 +277,38 @@ function createPitch() {
   group.userData.substitutionTexture = substitutionTexture;
   group.userData.substitutionCard = substitutionCard;
 
-  const goalMaterial = new THREE.MeshBasicMaterial({ color: 0xbaffdf, wireframe: true });
-  [-0.61, 0.61].forEach((x) => {
-    const goal = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.24), goalMaterial);
-    goal.position.set(x, 0.06, 0);
+  const goalMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42 });
+  const netMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.38 });
+  const addGoalPart = (goal: THREE.Group, size: [number, number, number], position: [number, number, number], material = goalMaterial) => {
+    const part = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
+    part.position.set(...position);
+    goal.add(part);
+  };
+  [-1, 1].forEach((side) => {
+    const goal = new THREE.Group();
+    const width = 0.084;
+    const height = 0.036;
+    const depth = 0.032;
+    const post = 0.004;
+    goal.position.set(side * 0.59, 0.023, 0);
+    addGoalPart(goal, [post, height, post], [0, height / 2, -width / 2]);
+    addGoalPart(goal, [post, height, post], [0, height / 2, width / 2]);
+    addGoalPart(goal, [post, post, width + post], [0, height, 0]);
+    for (let index = 0; index <= 5; index++) {
+      const z = -width / 2 + index * width / 5;
+      addGoalPart(goal, [0.0014, height, 0.0014], [side * depth, height / 2, z], netMaterial);
+      addGoalPart(goal, [depth, 0.0014, 0.0014], [side * depth / 2, height, z], netMaterial);
+    }
+    for (let index = 0; index <= 4; index++) {
+      const y = index * height / 4;
+      addGoalPart(goal, [0.0014, 0.0014, width], [side * depth, y, 0], netMaterial);
+    }
+    [-width / 2, width / 2].forEach((z) => {
+      for (let index = 0; index <= 3; index++) {
+        const y = index * height / 3;
+        addGoalPart(goal, [depth, 0.0014, 0.0014], [side * depth / 2, y, z], netMaterial);
+      }
+    });
     group.add(goal);
   });
 
