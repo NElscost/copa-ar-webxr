@@ -45,6 +45,7 @@ type LineupPlayer = {
   provider_team_id: string;
   provider_player_id: string;
   player_name: string;
+  player_image_url: string | null;
   jersey_number: number | null;
   formation_position: number | null;
   is_starter: boolean | null;
@@ -214,7 +215,7 @@ function createPitch() {
 
   const ball = new THREE.Group();
   ball.add(new THREE.Mesh(
-    new THREE.SphereGeometry(0.018, 28, 20),
+    new THREE.SphereGeometry(0.0155, 28, 20),
     new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.42, metalness: 0 }),
   ));
   const patchDirections = [
@@ -222,12 +223,12 @@ function createPitch() {
     [0.15, 0.10, 1], [-0.15, -0.08, -1], [0.62, 0.62, 0.46],
     [-0.56, 0.58, -0.52], [0.48, -0.56, -0.64], [-0.52, -0.60, 0.50],
   ];
-  const patchGeometry = new THREE.SphereGeometry(0.0046, 12, 8);
+  const patchGeometry = new THREE.SphereGeometry(0.0039, 12, 8);
   const patchMaterial = new THREE.MeshStandardMaterial({ color: 0x080a09, roughness: 0.52, metalness: 0 });
   patchDirections.forEach(([x, y, z]) => {
     const normal = new THREE.Vector3(x, y, z).normalize();
     const patch = new THREE.Mesh(patchGeometry, patchMaterial);
-    patch.position.copy(normal.multiplyScalar(0.0172));
+    patch.position.copy(normal.multiplyScalar(0.0148));
     patch.scale.set(1, 0.42, 1);
     ball.add(patch);
   });
@@ -260,6 +261,20 @@ function createPitch() {
   substitutionCard.visible = false;
   group.add(substitutionCard);
 
+  const goalCanvas = document.createElement("canvas");
+  goalCanvas.width = 1024;
+  goalCanvas.height = 256;
+  const goalTexture = new THREE.CanvasTexture(goalCanvas);
+  goalTexture.colorSpace = THREE.SRGBColorSpace;
+  const goalHeadline = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.82, 0.205),
+    new THREE.MeshBasicMaterial({ map: goalTexture, transparent: true, side: THREE.DoubleSide, depthTest: false }),
+  );
+  goalHeadline.position.set(0, 0.48, -0.47);
+  goalHeadline.renderOrder = 20;
+  goalHeadline.visible = false;
+  group.add(goalHeadline);
+
   group.userData.players = playerMeshes;
   group.userData.ball = ball;
   group.userData.scoreCanvas = scoreCanvas;
@@ -267,6 +282,9 @@ function createPitch() {
   group.userData.substitutionCanvas = substitutionCanvas;
   group.userData.substitutionTexture = substitutionTexture;
   group.userData.substitutionCard = substitutionCard;
+  group.userData.goalCanvas = goalCanvas;
+  group.userData.goalTexture = goalTexture;
+  group.userData.goalHeadline = goalHeadline;
 
   const goalMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42 });
   const netMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.38 });
@@ -339,7 +357,7 @@ export function WebXRExperience() {
           .order("minute", { ascending: true })
           .order("sort_order", { ascending: true }),
         supabase.from("football_match_lineups")
-          .select("provider_team_id,provider_player_id,player_name,jersey_number,formation_position,is_starter")
+          .select("provider_team_id,provider_player_id,player_name,player_image_url,jersey_number,formation_position,is_starter")
           .eq("provider_fixture_id", fixtureID)
           .order("formation_position", { ascending: true }),
         supabase.from("football_match_statistics")
@@ -517,7 +535,10 @@ export function WebXRExperience() {
     let lastScoreSignature = "";
     let lastPlaybackEventSignature = "";
     let substitutionVisibleUntil = 0;
+    let goalHeadlineVisibleUntil = 0;
     const teamLogoCache = new Map<string, HTMLImageElement>();
+    const playerImageCache = new Map<string, HTMLImageElement>();
+    const previousBallPosition = new THREE.Vector3();
 
     const eventText = (event?: TimelineItem) =>
       [event?.item_type, event?.title, event?.detail].filter(Boolean).join(" ").toUpperCase();
@@ -684,6 +705,21 @@ export function WebXRExperience() {
       statPanel(54, "RITMO AO VIVO", `${liveTempo} • ${recentBuckets.slice(-4).join(" ")}`, "#25f3a4");
       statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])}  CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
       statPanel(684, "PERFIL DE CHUTES", `ALV ${stat(homeID, ["ON TARGET"])}:${stat(awayID, ["ON TARGET"])}  ESC ${stat(homeID, ["CORNERS"])}:${stat(awayID, ["CORNERS"])}`, "#ffc945");
+      const numberStat = (teamID: string | null | undefined, names: string[]) =>
+        Number.parseFloat(String(stat(teamID, names)).replace(/[^\d.-]/g, "")) || 0;
+      const maxTempo = Math.max(1, ...recentBuckets);
+      recentBuckets.forEach((value, index) => {
+        const height = 5 + value / maxTempo * 27;
+        ctx.fillStyle = index % 2 ? "#65c9ff" : "#25f3a4";
+        ctx.fillRect(72 + index * 22, 394 - height, 13, height);
+      });
+      const shotHome = numberStat(homeID, ["SHOTS TOTAL", "SHOTS"]);
+      const shotAway = numberStat(awayID, ["SHOTS TOTAL", "SHOTS"]);
+      const shotMax = Math.max(1, shotHome, shotAway);
+      ctx.fillStyle = "#65c9ff";
+      ctx.fillRect(704, 378, Math.max(8, shotHome / shotMax * 112), 9);
+      ctx.fillStyle = "#ffc945";
+      ctx.fillRect(838, 378, Math.max(8, shotAway / shotMax * 112), 9);
 
       const dashboardPanel = (x: number, title: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .94)";
@@ -714,14 +750,24 @@ export function WebXRExperience() {
       ctx.fillStyle = "#25f3a4";
       ctx.font = "700 17px monospace";
       ctx.fillText(`#${impactPlayer?.jersey_number ?? "–"}  •  ${event?.minute ?? 0}'`, 387, 570);
+      const impact = Math.min(100, 35 + visible.filter((item) => item.provider_player_id === impactPlayer?.provider_player_id).length * 12);
+      ctx.fillStyle = "rgba(255,255,255,.10)";
+      ctx.fillRect(387, 582, 246, 8);
+      ctx.fillStyle = "#25f3a4";
+      ctx.fillRect(387, 582, 246 * impact / 100, 8);
 
       ctx.fillStyle = "#ecfff7";
-      ctx.font = "800 20px monospace";
-      ctx.fillText(`FALTAS       ${fouls}`, 702, 505);
+      ctx.font = "800 17px monospace";
+      ctx.fillText(`FALTAS       ${fouls}`, 702, 496);
       ctx.fillStyle = "#ffd447";
-      ctx.fillText(`AMARELOS     ${yellow}`, 702, 540);
+      ctx.fillText(`AMARELOS     ${yellow}`, 702, 532);
       ctx.fillStyle = "#ff5b62";
-      ctx.fillText(`VERMELHOS    ${red}`, 702, 575);
+      ctx.fillText(`VERMELHOS    ${red}`, 702, 568);
+      const disciplineMax = Math.max(1, fouls, yellow, red);
+      [[fouls, 502, "#ecfff7"], [yellow, 538, "#ffd447"], [red, 574, "#ff5b62"]].forEach(([value, y, color]) => {
+        ctx.fillStyle = color as string;
+        ctx.fillRect(855, y as number, Math.max(4, Number(value) / disciplineMax * 92), 7);
+      });
       texture.needsUpdate = true;
     };
 
@@ -776,6 +822,74 @@ export function WebXRExperience() {
       });
     };
 
+    const spawnGoalCelebration = (event: TimelineItem, matchData: MatchRow | null, nowSeconds: number) => {
+      spawnConfetti(eventPosition(event, matchData), nowSeconds);
+      const homeGoal = event.provider_team_id === matchData?.provider_home_team_id;
+      const teamName = homeGoal ? matchData?.home_name : matchData?.away_name;
+      const teamCode = homeGoal ? matchData?.home_code : matchData?.away_code;
+      const headline = pitch.userData.goalHeadline as THREE.Mesh;
+      const canvas = pitch.userData.goalCanvas as HTMLCanvasElement;
+      const texture = pitch.userData.goalTexture as THREE.CanvasTexture;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const gradient = ctx.createLinearGradient(0, 0, canvas.width, 0);
+        gradient.addColorStop(0, "rgba(0,220,255,0)");
+        gradient.addColorStop(0.25, "rgba(3,15,18,.92)");
+        gradient.addColorStop(0.75, "rgba(3,15,18,.92)");
+        gradient.addColorStop(1, "rgba(0,220,255,0)");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 126px Arial";
+        ctx.fillText("GOL", 512, 112);
+        ctx.fillStyle = "#25f3a4";
+        ctx.font = "800 42px Arial";
+        ctx.fillText((teamName ?? teamCode ?? "TIME").toUpperCase(), 512, 207);
+        texture.needsUpdate = true;
+      }
+      headline.visible = true;
+      headline.scale.setScalar(0.15);
+      goalHeadlineVisibleUntil = nowSeconds + 4;
+
+      const colors = [0x65c9ff, 0x25f3a4, 0xffc945];
+      colors.forEach((color, index) => {
+        const band = new THREE.Mesh(
+          new THREE.BoxGeometry(0.035, 0.002, 0.72),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28 }),
+        );
+        band.position.set(-0.62, 0.024 + index * 0.002, 0);
+        band.userData.birth = nowSeconds;
+        band.userData.delay = index * 0.14;
+        pitch.add(band);
+        (pitch.userData.goalSweeps ??= []).push(band);
+      });
+    };
+
+    const updateGoalCelebration = (nowSeconds: number) => {
+      const headline = pitch.userData.goalHeadline as THREE.Mesh;
+      if (headline.visible) {
+        headline.scale.lerp(new THREE.Vector3(1, 1, 1), 0.16);
+        if (nowSeconds > goalHeadlineVisibleUntil) headline.visible = false;
+      }
+      const sweeps = (pitch.userData.goalSweeps ?? []) as THREE.Mesh[];
+      pitch.userData.goalSweeps = sweeps.filter((band) => {
+        const elapsed = nowSeconds - band.userData.birth - band.userData.delay;
+        if (elapsed < 0) return true;
+        if (elapsed > 0.66) {
+          pitch.remove(band);
+          band.geometry.dispose();
+          (band.material as THREE.Material).dispose();
+          return false;
+        }
+        const progress = THREE.MathUtils.smootherstep(elapsed / 0.58, 0, 1);
+        band.position.x = THREE.MathUtils.lerp(-0.62, 0.62, progress);
+        return true;
+      });
+    };
+
     const showSubstitution = (event: TimelineItem, nowSeconds: number) => {
       const card = pitch.userData.substitutionCard as THREE.Mesh;
       const canvas = pitch.userData.substitutionCanvas as HTMLCanvasElement;
@@ -807,18 +921,42 @@ export function WebXRExperience() {
       ctx.fillStyle = "rgba(255,255,255,.06)";
       ctx.fillRect(48, 150, 410, 145);
       ctx.fillRect(566, 150, 410, 145);
+      const drawPortrait = (player: LineupPlayer | undefined, x: number, tint: string) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(x + 48, 222, 45, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = tint;
+        ctx.fillRect(x + 3, 177, 90, 90);
+        const url = player?.player_image_url;
+        const cached = url ? playerImageCache.get(url) : undefined;
+        if (cached?.complete && cached.naturalWidth) {
+          ctx.drawImage(cached, x + 3, 177, 90, 90);
+        } else if (url && !cached) {
+          const image = new Image();
+          image.crossOrigin = "anonymous";
+          image.onload = () => {
+            if (card.visible) showSubstitution(event, nowSeconds);
+          };
+          image.src = url;
+          playerImageCache.set(url, image);
+        }
+        ctx.restore();
+      };
+      drawPortrait(outgoing, 62, "rgba(255,85,79,.32)");
+      drawPortrait(incoming, 580, "rgba(67,255,136,.28)");
       ctx.fillStyle = "#ff554f";
-      ctx.font = "900 34px Arial";
-      ctx.fillText(`#${outgoing?.jersey_number ?? "–"}`, 72, 190);
+      ctx.font = "900 30px Arial";
+      ctx.fillText(`#${outgoing?.jersey_number ?? "–"}`, 170, 193);
       ctx.fillStyle = "#fff";
-      ctx.font = "800 25px Arial";
-      ctx.fillText(outgoingName.toUpperCase().slice(0, 24), 72, 245);
+      ctx.font = "800 22px Arial";
+      ctx.fillText(outgoingName.toUpperCase().slice(0, 18), 170, 241);
       ctx.fillStyle = "#43ff88";
-      ctx.font = "900 34px Arial";
-      ctx.fillText(`#${incoming?.jersey_number ?? "–"}`, 590, 190);
+      ctx.font = "900 30px Arial";
+      ctx.fillText(`#${incoming?.jersey_number ?? "–"}`, 688, 193);
       ctx.fillStyle = "#fff";
-      ctx.font = "800 25px Arial";
-      ctx.fillText(incomingName.toUpperCase().slice(0, 24), 590, 245);
+      ctx.font = "800 22px Arial";
+      ctx.fillText(incomingName.toUpperCase().slice(0, 18), 688, 241);
       ctx.fillStyle = "#ffc945";
       ctx.font = "900 72px Arial";
       ctx.textAlign = "center";
@@ -836,6 +974,7 @@ export function WebXRExperience() {
         lastPlaybackEventSignature = "";
         lastScoreSignature = "";
         (pitch.userData.substitutionCard as THREE.Mesh).visible = false;
+        (pitch.userData.goalHeadline as THREE.Mesh).visible = false;
         const oldConfetti = (pitch.userData.confettiSystems ?? []) as THREE.Points[];
         oldConfetti.forEach((points) => {
           pitch.remove(points);
@@ -843,6 +982,14 @@ export function WebXRExperience() {
           (points.material as THREE.Material).dispose();
         });
         pitch.userData.confettiSystems = [];
+        const oldSweeps = (pitch.userData.goalSweeps ?? []) as THREE.Mesh[];
+        oldSweeps.forEach((band) => {
+          pitch.remove(band);
+          band.geometry.dispose();
+          (band.material as THREE.Material).dispose();
+        });
+        pitch.userData.goalSweeps = [];
+        previousBallPosition.set(0, 0, 0);
       }
       const matchData = matchRef.current;
       const timeline = timelineRef.current.filter((item) => item.minute != null);
@@ -857,12 +1004,22 @@ export function WebXRExperience() {
       const progress = THREE.MathUtils.clamp((matchMinute - currentMinute) / (nextMinute - currentMinute), 0, 1);
       const start = eventPosition(current, matchData);
       const end = eventPosition(next, matchData);
-      const ball = pitch.userData.ball as THREE.Mesh;
-      ball.position.lerpVectors(start, end, THREE.MathUtils.smoothstep(progress, 0, 1));
+      const ball = pitch.userData.ball as THREE.Group;
+      const travelProgress = THREE.MathUtils.smootherstep(
+        THREE.MathUtils.clamp((progress - 0.12) / 0.76, 0, 1),
+        0,
+        1,
+      );
+      ball.position.lerpVectors(start, end, travelProgress);
       const actionText = `${eventText(current)} ${eventText(next)}`;
-      ball.position.y = 0.052 + (/SHOT|GOAL|CORNER|SAVE/.test(actionText) ? Math.sin(progress * Math.PI) * 0.12 : Math.abs(Math.sin(progress * Math.PI * 2)) * 0.018);
-      ball.rotation.x += 0.08;
-      ball.rotation.z += 0.06;
+      const aerial = /SHOT|GOAL|CORNER|SAVE/.test(actionText);
+      ball.position.y = 0.025 + (aerial ? Math.sin(travelProgress * Math.PI) * 0.085 : Math.sin(travelProgress * Math.PI) * 0.004);
+      if (previousBallPosition.lengthSq() > 0) {
+        const distance = previousBallPosition.distanceTo(ball.position);
+        ball.rotation.x += distance / 0.0155;
+        ball.rotation.z += (ball.position.x - previousBallPosition.x) / 0.0155;
+      }
+      previousBallPosition.copy(ball.position);
 
       const players = pitch.userData.players as THREE.Mesh[];
       const homePlayers = lineupRef.current
@@ -900,7 +1057,7 @@ export function WebXRExperience() {
         if (/SUBSTIT/.test(eventText(current)) && (current.provider_player_id || current.provider_related_player_id)) {
           showSubstitution(current, nowSeconds);
         }
-        if (isGoalEvent(current)) spawnConfetti(eventPosition(current, matchData), nowSeconds);
+        if (isGoalEvent(current)) spawnGoalCelebration(current, matchData, nowSeconds);
       }
       const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
       if (substitutionCard.visible) {
@@ -908,6 +1065,7 @@ export function WebXRExperience() {
         if (nowSeconds > substitutionVisibleUntil) substitutionCard.visible = false;
       }
       updateConfetti(nowSeconds);
+      updateGoalCelebration(nowSeconds);
     };
 
     const controller = renderer.xr.getController(0);
