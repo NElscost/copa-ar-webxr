@@ -207,9 +207,30 @@ function createPitch() {
     );
     head.position.y = -0.028;
     player.add(head);
+    const labelCanvas = document.createElement("canvas");
+    labelCanvas.width = 256;
+    labelCanvas.height = 64;
+    const labelTexture = new THREE.CanvasTexture(labelCanvas);
+    labelTexture.colorSpace = THREE.SRGBColorSpace;
+    labelTexture.minFilter = THREE.LinearFilter;
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: labelTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }));
+    label.position.y = 0.025;
+    label.scale.set(0.14, 0.035, 1);
+    label.renderOrder = 12;
+    label.visible = false;
+    player.add(label);
     player.position.set(x, 0.075, z);
     player.userData.basePosition = new THREE.Vector3(x, 0.075, z);
     player.userData.playerIndex = index;
+    player.userData.label = label;
+    player.userData.labelCanvas = labelCanvas;
+    player.userData.labelTexture = labelTexture;
+    player.userData.labelPlayerID = "";
     playerMeshes.push(player);
     group.add(player);
   });
@@ -1161,6 +1182,40 @@ export function WebXRExperience() {
         const base = player.userData.basePosition as THREE.Vector3;
         const phase = nowSeconds * (1.1 + (index % 3) * 0.08) + index * 0.73;
         const lineupPlayer = orderedLineup[index];
+        const label = player.userData.label as THREE.Sprite;
+        if (lineupPlayer && player.userData.labelPlayerID !== lineupPlayer.provider_player_id) {
+          const labelCanvas = player.userData.labelCanvas as HTMLCanvasElement;
+          const labelTexture = player.userData.labelTexture as THREE.CanvasTexture;
+          const labelContext = labelCanvas.getContext("2d");
+          if (labelContext) {
+            const nameParts = lineupPlayer.player_name.trim().split(/\s+/);
+            const shortName = (nameParts.at(-1) ?? lineupPlayer.player_name).toLocaleUpperCase();
+            const isHomeLabel = lineupPlayer.provider_team_id === matchData?.provider_home_team_id;
+            labelContext.clearRect(0, 0, labelCanvas.width, labelCanvas.height);
+            labelContext.fillStyle = "rgba(2, 12, 15, .88)";
+            labelContext.beginPath();
+            labelContext.roundRect(2, 5, 252, 54, 16);
+            labelContext.fill();
+            labelContext.strokeStyle = isHomeLabel ? "#65c9ff" : "#ffc945";
+            labelContext.lineWidth = 4;
+            labelContext.stroke();
+            labelContext.textBaseline = "middle";
+            labelContext.textAlign = "center";
+            labelContext.fillStyle = "#ffffff";
+            labelContext.font = "800 27px Arial";
+            labelContext.fillText(
+              `${lineupPlayer.jersey_number ?? "–"}  ${shortName}`.slice(0, 20),
+              128,
+              33,
+              232,
+            );
+            labelTexture.needsUpdate = true;
+          }
+          player.userData.labelPlayerID = lineupPlayer.provider_player_id;
+          label.visible = true;
+        } else if (!lineupPlayer) {
+          label.visible = false;
+        }
         const wasSentOff = !!lineupPlayer && sentOffPlayerIDs.has(lineupPlayer.provider_player_id);
         player.visible = !wasSentOff;
         if (wasSentOff) return;
