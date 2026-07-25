@@ -39,6 +39,7 @@ type TimelineItem = {
     player_name?: string;
     related_player_name?: string;
     comment?: string;
+    is_goal?: boolean;
   } | null;
 };
 type LineupPlayer = {
@@ -536,9 +537,11 @@ export function WebXRExperience() {
     let lastPlaybackEventSignature = "";
     let substitutionVisibleUntil = 0;
     let goalHeadlineVisibleUntil = 0;
+    const triggeredGoalKeys = new Set<string>();
     const teamLogoCache = new Map<string, HTMLImageElement>();
     const playerImageCache = new Map<string, HTMLImageElement>();
     const previousBallPosition = new THREE.Vector3();
+    let previousReplayMinute = 0;
 
     const eventText = (event?: TimelineItem) =>
       [event?.item_type, event?.title, event?.detail].filter(Boolean).join(" ").toUpperCase();
@@ -563,11 +566,22 @@ export function WebXRExperience() {
       return !!event && /(^|\s)GOAL([!\s]|$)/.test(text) && !/GOAL KICK|DISALLOW|CANCEL/.test(text);
     };
 
+    const isCanonicalGoalEvent = (event?: TimelineItem) => {
+      if (!event || !isGoalEvent(event)) return false;
+      if (event.provider_team_id || event.result) return true;
+      return !timelineRef.current.some((candidate) =>
+        candidate !== event
+        && candidate.minute === event.minute
+        && isGoalEvent(candidate)
+        && !!(candidate.provider_team_id || candidate.result)
+      );
+    };
+
     const playbackScore = (matchData: MatchRow | null, matchMinute: number) => {
       let home = 0;
       let away = 0;
       for (const item of timelineRef.current) {
-        if ((item.minute ?? 999) > matchMinute || !isGoalEvent(item)) continue;
+        if ((item.minute ?? 999) > matchMinute || !isCanonicalGoalEvent(item)) continue;
         const parsed = item.result?.match(/(\d+)\s*[-:]\s*(\d+)/);
         if (parsed) {
           home = Number(parsed[1]);
@@ -673,8 +687,6 @@ export function WebXRExperience() {
       const visible = timelineRef.current.filter((item) => (item.minute ?? 999) <= matchMinute);
       const homeEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_home_team_id).length;
       const awayEvents = visible.filter((item) => item.provider_team_id === matchData?.provider_away_team_id).length;
-      const shots = visible.filter((item) => /SHOT|ATTEMPT|GOAL|SAVE/.test(eventText(item)));
-      const cards = visible.filter((item) => /CARD/.test(eventText(item)));
       const substitutions = visible.filter((item) => /SUBSTIT/.test(eventText(item)));
       const fouls = visible.filter((item) => /FOUL/.test(eventText(item))).length;
       const yellow = visible.filter((item) => /YELLOW/.test(eventText(item))).length;
@@ -688,8 +700,7 @@ export function WebXRExperience() {
         const end = matchMinute - (8 - index) * 3;
         return visible.filter((item) => (item.minute ?? -1) > end - 3 && (item.minute ?? -1) <= end).length;
       });
-      const liveTempo = recentBuckets.reduce((sum, value) => sum + value, 0);
-      const statPanel = (x: number, title: string, value: string, accent: string) => {
+      const statPanel = (x: number, title: string, value: string, accent: string, showValue = true) => {
         ctx.fillStyle = "rgba(9, 27, 31, .88)";
         ctx.fillRect(x, 286, 286, 116);
         ctx.fillStyle = accent;
@@ -698,28 +709,30 @@ export function WebXRExperience() {
         ctx.fillStyle = "#89a79b";
         ctx.font = "700 15px Arial";
         ctx.fillText(title, x + 20, 325);
-        ctx.fillStyle = "#ecfff7";
-        ctx.font = "800 20px monospace";
-        ctx.fillText(value, x + 20, 369);
+        if (showValue) {
+          ctx.fillStyle = "#ecfff7";
+          ctx.font = "800 20px monospace";
+          ctx.fillText(value, x + 20, 369);
+        }
       };
-      statPanel(54, "RITMO AO VIVO", `${liveTempo} • ${recentBuckets.slice(-4).join(" ")}`, "#25f3a4");
+      statPanel(54, "RITMO AO VIVO", "", "#25f3a4", false);
       statPanel(369, "ESTATÍSTICAS DAS EQUIPES", `POS ${stat(homeID, ["POSSESSION"])}:${stat(awayID, ["POSSESSION"])}  CH ${stat(homeID, ["SHOTS TOTAL"])}:${stat(awayID, ["SHOTS TOTAL"])}`, "#65c9ff");
-      statPanel(684, "PERFIL DE CHUTES", `ALV ${stat(homeID, ["ON TARGET"])}:${stat(awayID, ["ON TARGET"])}  ESC ${stat(homeID, ["CORNERS"])}:${stat(awayID, ["CORNERS"])}`, "#ffc945");
+      statPanel(684, "PERFIL DE CHUTES", "", "#ffc945", false);
       const numberStat = (teamID: string | null | undefined, names: string[]) =>
         Number.parseFloat(String(stat(teamID, names)).replace(/[^\d.-]/g, "")) || 0;
       const maxTempo = Math.max(1, ...recentBuckets);
       recentBuckets.forEach((value, index) => {
-        const height = 5 + value / maxTempo * 27;
+        const height = 8 + value / maxTempo * 54;
         ctx.fillStyle = index % 2 ? "#65c9ff" : "#25f3a4";
-        ctx.fillRect(72 + index * 22, 394 - height, 13, height);
+        ctx.fillRect(72 + index * 27, 394 - height, 19, height);
       });
       const shotHome = numberStat(homeID, ["SHOTS TOTAL", "SHOTS"]);
       const shotAway = numberStat(awayID, ["SHOTS TOTAL", "SHOTS"]);
       const shotMax = Math.max(1, shotHome, shotAway);
       ctx.fillStyle = "#65c9ff";
-      ctx.fillRect(704, 378, Math.max(8, shotHome / shotMax * 112), 9);
+      ctx.fillRect(704, 345, Math.max(12, shotHome / shotMax * 238), 19);
       ctx.fillStyle = "#ffc945";
-      ctx.fillRect(838, 378, Math.max(8, shotAway / shotMax * 112), 9);
+      ctx.fillRect(704, 375, Math.max(12, shotAway / shotMax * 238), 19);
 
       const dashboardPanel = (x: number, title: string, accent: string) => {
         ctx.fillStyle = "rgba(9, 27, 31, .94)";
@@ -744,29 +757,15 @@ export function WebXRExperience() {
 
       const impactPlayer = lineupRef.current.find((player) => player.provider_player_id === event?.provider_player_id)
         ?? lineupRef.current.find((player) => player.is_starter);
-      ctx.fillStyle = "#ecfff7";
-      ctx.font = "800 21px Arial";
-      wrappedText((impactPlayer?.player_name ?? "AGUARDANDO EVENTO").toUpperCase(), 387, 505, 246, 2);
-      ctx.fillStyle = "#25f3a4";
-      ctx.font = "700 17px monospace";
-      ctx.fillText(`#${impactPlayer?.jersey_number ?? "–"}  •  ${event?.minute ?? 0}'`, 387, 570);
       const impact = Math.min(100, 35 + visible.filter((item) => item.provider_player_id === impactPlayer?.provider_player_id).length * 12);
       ctx.fillStyle = "rgba(255,255,255,.10)";
-      ctx.fillRect(387, 582, 246, 8);
+      ctx.fillRect(387, 505, 246, 54);
       ctx.fillStyle = "#25f3a4";
-      ctx.fillRect(387, 582, 246 * impact / 100, 8);
-
-      ctx.fillStyle = "#ecfff7";
-      ctx.font = "800 17px monospace";
-      ctx.fillText(`FALTAS       ${fouls}`, 702, 496);
-      ctx.fillStyle = "#ffd447";
-      ctx.fillText(`AMARELOS     ${yellow}`, 702, 532);
-      ctx.fillStyle = "#ff5b62";
-      ctx.fillText(`VERMELHOS    ${red}`, 702, 568);
+      ctx.fillRect(387, 505, 246 * impact / 100, 54);
       const disciplineMax = Math.max(1, fouls, yellow, red);
-      [[fouls, 502, "#ecfff7"], [yellow, 538, "#ffd447"], [red, 574, "#ff5b62"]].forEach(([value, y, color]) => {
+      [[fouls, 492, "#ecfff7"], [yellow, 528, "#ffd447"], [red, 564, "#ff5b62"]].forEach(([value, y, color]) => {
         ctx.fillStyle = color as string;
-        ctx.fillRect(855, y as number, Math.max(4, Number(value) / disciplineMax * 92), 7);
+        ctx.fillRect(702, y as number, Math.max(8, Number(value) / disciplineMax * 244), 22);
       });
       texture.needsUpdate = true;
     };
@@ -824,7 +823,10 @@ export function WebXRExperience() {
 
     const spawnGoalCelebration = (event: TimelineItem, matchData: MatchRow | null, nowSeconds: number) => {
       spawnConfetti(eventPosition(event, matchData), nowSeconds);
-      const homeGoal = event.provider_team_id === matchData?.provider_home_team_id;
+      const text = eventText(event);
+      const homeGoal = event.provider_team_id
+        ? event.provider_team_id === matchData?.provider_home_team_id
+        : !!matchData?.home_name && text.includes(matchData.home_name.toUpperCase());
       const teamName = homeGoal ? matchData?.home_name : matchData?.away_name;
       const teamCode = homeGoal ? matchData?.home_code : matchData?.away_code;
       const headline = pitch.userData.goalHeadline as THREE.Mesh;
@@ -989,12 +991,15 @@ export function WebXRExperience() {
           (band.material as THREE.Material).dispose();
         });
         pitch.userData.goalSweeps = [];
+        triggeredGoalKeys.clear();
         previousBallPosition.set(0, 0, 0);
       }
       const matchData = matchRef.current;
       const timeline = timelineRef.current.filter((item) => item.minute != null);
       const maxMinute = Math.max(90, ...timeline.map((item) => item.minute ?? 0));
       const matchMinute = ((nowSeconds - playbackStartedAt) * 2) % (maxMinute + 4);
+      if (matchMinute < previousReplayMinute) triggeredGoalKeys.clear();
+      previousReplayMinute = matchMinute;
       let nextIndex = timeline.findIndex((item) => (item.minute ?? 0) > matchMinute);
       if (nextIndex < 0) nextIndex = timeline.length;
       const current = timeline[Math.max(0, nextIndex - 1)];
@@ -1057,7 +1062,13 @@ export function WebXRExperience() {
         if (/SUBSTIT/.test(eventText(current)) && (current.provider_player_id || current.provider_related_player_id)) {
           showSubstitution(current, nowSeconds);
         }
-        if (isGoalEvent(current)) spawnGoalCelebration(current, matchData, nowSeconds);
+        if (isCanonicalGoalEvent(current)) {
+          const goalKey = `${current.minute}-${current.result ?? ""}-${current.provider_team_id ?? eventText(current)}`;
+          if (!triggeredGoalKeys.has(goalKey)) {
+            triggeredGoalKeys.add(goalKey);
+            spawnGoalCelebration(current, matchData, nowSeconds);
+          }
+        }
       }
       const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
       if (substitutionCard.visible) {
