@@ -216,7 +216,7 @@ function createPitch() {
 
   const ball = new THREE.Group();
   ball.add(new THREE.Mesh(
-    new THREE.SphereGeometry(0.0155, 28, 20),
+    new THREE.SphereGeometry(0.0135, 28, 20),
     new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.42, metalness: 0 }),
   ));
   const patchDirections = [
@@ -224,12 +224,12 @@ function createPitch() {
     [0.15, 0.10, 1], [-0.15, -0.08, -1], [0.62, 0.62, 0.46],
     [-0.56, 0.58, -0.52], [0.48, -0.56, -0.64], [-0.52, -0.60, 0.50],
   ];
-  const patchGeometry = new THREE.SphereGeometry(0.0039, 12, 8);
+  const patchGeometry = new THREE.SphereGeometry(0.0034, 12, 8);
   const patchMaterial = new THREE.MeshStandardMaterial({ color: 0x080a09, roughness: 0.52, metalness: 0 });
   patchDirections.forEach(([x, y, z]) => {
     const normal = new THREE.Vector3(x, y, z).normalize();
     const patch = new THREE.Mesh(patchGeometry, patchMaterial);
-    patch.position.copy(normal.multiplyScalar(0.0148));
+    patch.position.copy(normal.multiplyScalar(0.0129));
     patch.scale.set(1, 0.42, 1);
     ball.add(patch);
   });
@@ -812,51 +812,81 @@ export function WebXRExperience() {
 
     const spawnConfetti = (origin: THREE.Vector3, nowSeconds: number) => {
       const count = 84;
-      const positions = new Float32Array(count * 3);
-      const colors = new Float32Array(count * 3);
-      const velocities: THREE.Vector3[] = [];
+      const starts: THREE.Vector3[] = [];
+      const ends: THREE.Vector3[] = [];
+      const delays: number[] = [];
+      const durations: number[] = [];
       const palette = [new THREE.Color(0x65c9ff), new THREE.Color(0xffffff), new THREE.Color(0xffc945), new THREE.Color(0x25f3a4)];
+      const geometry = new THREE.BoxGeometry(0.012, 0.0014, 0.004);
+      const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, vertexColors: true });
+      const confetti = new THREE.InstancedMesh(geometry, material, count);
+      confetti.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      const matrix = new THREE.Matrix4();
       for (let index = 0; index < count; index++) {
         const lane = ((index * 37) % 100) / 100;
         const depth = ((index * 53) % 100) / 100;
-        positions[index * 3] = -0.56 + lane * 1.12;
-        positions[index * 3 + 1] = 0.36 + 0.18 * (((index * 11) % 9) / 8);
-        positions[index * 3 + 2] = -0.32 + depth * 0.64;
-        const color = palette[index % palette.length];
-        colors[index * 3] = color.r;
-        colors[index * 3 + 1] = color.g;
-        colors[index * 3 + 2] = color.b;
-        velocities.push(new THREE.Vector3(0, -0.19 - (index % 6) * 0.012, 0));
+        const x = THREE.MathUtils.clamp(origin.x - 0.34 + lane * 0.68, -0.56, 0.56);
+        const z = THREE.MathUtils.clamp(origin.z - 0.24 + depth * 0.48, -0.32, 0.32);
+        const startY = 0.22 + 0.11 * (((index * 11) % 9) / 8);
+        const driftX = (((index * 19) % 17) - 8) * 0.004;
+        const driftZ = (((index * 23) % 15) - 7) * 0.004;
+        starts.push(new THREE.Vector3(x, startY, z));
+        ends.push(new THREE.Vector3(x + driftX, 0.03, z + driftZ));
+        delays.push((index % 18) * 0.025);
+        durations.push(1.05 + (index % 6) * 0.05);
+        matrix.makeScale(0, 0, 0);
+        confetti.setMatrixAt(index, matrix);
+        confetti.setColorAt(index, palette[index % palette.length]);
       }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-      geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-      const points = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.009, vertexColors: true, transparent: true, opacity: 0.95 }));
-      points.userData.birth = nowSeconds;
-      points.userData.velocities = velocities;
-      pitch.add(points);
-      (pitch.userData.confettiSystems ??= []).push(points);
+      confetti.instanceMatrix.needsUpdate = true;
+      if (confetti.instanceColor) confetti.instanceColor.needsUpdate = true;
+      confetti.userData.birth = nowSeconds;
+      confetti.userData.starts = starts;
+      confetti.userData.ends = ends;
+      confetti.userData.delays = delays;
+      confetti.userData.durations = durations;
+      pitch.add(confetti);
+      (pitch.userData.confettiSystems ??= []).push(confetti);
     };
 
     const updateConfetti = (nowSeconds: number) => {
-      const systems = (pitch.userData.confettiSystems ?? []) as THREE.Points[];
-      pitch.userData.confettiSystems = systems.filter((points) => {
-        const age = nowSeconds - points.userData.birth;
-        if (age > 1.55) {
-          pitch.remove(points);
-          points.geometry.dispose();
-          (points.material as THREE.Material).dispose();
+      const systems = (pitch.userData.confettiSystems ?? []) as THREE.InstancedMesh[];
+      const position = new THREE.Vector3();
+      const scale = new THREE.Vector3();
+      const rotation = new THREE.Quaternion();
+      const axis = new THREE.Vector3(1, 1, 0).normalize();
+      const matrix = new THREE.Matrix4();
+      pitch.userData.confettiSystems = systems.filter((confetti) => {
+        const age = nowSeconds - confetti.userData.birth;
+        if (age > 2.05) {
+          pitch.remove(confetti);
+          confetti.geometry.dispose();
+          (confetti.material as THREE.Material).dispose();
           return false;
         }
-        const attribute = points.geometry.getAttribute("position") as THREE.BufferAttribute;
-        const velocities = points.userData.velocities as THREE.Vector3[];
-        for (let index = 0; index < attribute.count; index++) {
-          attribute.setX(index, attribute.getX(index) + velocities[index].x * 0.016);
-          attribute.setY(index, Math.max(0.03, attribute.getY(index) + velocities[index].y * 0.016));
-          attribute.setZ(index, attribute.getZ(index) + velocities[index].z * 0.016);
+        const starts = confetti.userData.starts as THREE.Vector3[];
+        const ends = confetti.userData.ends as THREE.Vector3[];
+        const delays = confetti.userData.delays as number[];
+        const durations = confetti.userData.durations as number[];
+        for (let index = 0; index < confetti.count; index++) {
+          const particleAge = age - delays[index];
+          if (particleAge < 0) {
+            matrix.makeScale(0, 0, 0);
+            confetti.setMatrixAt(index, matrix);
+            continue;
+          }
+          const linearProgress = THREE.MathUtils.clamp(particleAge / durations[index], 0, 1);
+          const fallProgress = linearProgress * linearProgress;
+          position.lerpVectors(starts[index], ends[index], fallProgress);
+          scale.setScalar(THREE.MathUtils.lerp(1, 0.72, fallProgress));
+          const startAngle = (index % 8) * Math.PI / 8;
+          const endAngle = (index % 12) * Math.PI / 6;
+          rotation.setFromAxisAngle(axis, THREE.MathUtils.lerp(startAngle, endAngle, fallProgress));
+          matrix.compose(position, rotation, scale);
+          confetti.setMatrixAt(index, matrix);
         }
-        attribute.needsUpdate = true;
-        (points.material as THREE.PointsMaterial).opacity = THREE.MathUtils.clamp((1.55 - age) * 1.4, 0, 0.95);
+        confetti.instanceMatrix.needsUpdate = true;
+        (confetti.material as THREE.MeshBasicMaterial).opacity = THREE.MathUtils.clamp((2.05 - age) * 1.8, 0, 0.9);
         return true;
       });
     };
@@ -1062,8 +1092,8 @@ export function WebXRExperience() {
       ball.position.y = 0.025 + (aerial ? Math.sin(travelProgress * Math.PI) * 0.085 : Math.sin(travelProgress * Math.PI) * 0.004);
       if (previousBallPosition.lengthSq() > 0) {
         const distance = previousBallPosition.distanceTo(ball.position);
-        ball.rotation.x += distance / 0.0155;
-        ball.rotation.z += (ball.position.x - previousBallPosition.x) / 0.0155;
+        ball.rotation.x += distance / 0.0135;
+        ball.rotation.z += (ball.position.x - previousBallPosition.x) / 0.0135;
       }
       previousBallPosition.copy(ball.position);
 
