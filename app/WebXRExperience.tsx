@@ -765,13 +765,43 @@ export function WebXRExperience() {
       ctx.font = "600 16px Arial";
       ctx.fillText(`${event?.minute ?? 0}' • ${substitutions.length} SUB.`, 72, 578);
 
-      const impactPlayer = lineupRef.current.find((player) => player.provider_player_id === event?.provider_player_id)
+      const impactScores = new Map<string, number>();
+      visible.forEach((item) => {
+        if (!item.provider_player_id) return;
+        const text = eventText(item);
+        let points = 1;
+        if (isGoalEvent(item)) points = 14;
+        else if (/ASSIST/.test(text)) points = 9;
+        else if (/SHOT|CHUTE/.test(text)) points = 5;
+        else if (/SAVE|DEFESA/.test(text)) points = 6;
+        else if (/INTERCEPTION|TACKLE|BLOCK/.test(text)) points = 4;
+        else if (/YELLOW|RED CARD|FOUL/.test(text)) points = -2;
+        impactScores.set(item.provider_player_id, (impactScores.get(item.provider_player_id) ?? 0) + points);
+      });
+      const rankedImpact = [...impactScores.entries()].sort((a, b) => b[1] - a[1]);
+      const impactPlayerID = rankedImpact[0]?.[0] ?? event?.provider_player_id;
+      const impactPlayer = lineupRef.current.find((player) => player.provider_player_id === impactPlayerID)
         ?? lineupRef.current.find((player) => player.is_starter);
-      const impact = Math.min(100, 35 + visible.filter((item) => item.provider_player_id === impactPlayer?.provider_player_id).length * 12);
+      const leaderPoints = Math.max(1, rankedImpact[0]?.[1] ?? 1);
+      const totalPositivePoints = Math.max(leaderPoints, rankedImpact.reduce((sum, [, value]) => sum + Math.max(0, value), 0));
+      const impact = THREE.MathUtils.clamp(leaderPoints / totalPositivePoints * 100, 18, 100);
+      const impactTeam = impactPlayer?.provider_team_id === homeID
+        ? matchData?.home_code ?? "CAS"
+        : impactPlayer?.provider_team_id === awayID
+          ? matchData?.away_code ?? "FOR"
+          : "";
+      ctx.fillStyle = "#ecfff7";
+      ctx.font = "800 19px Arial";
+      ctx.textAlign = "left";
+      ctx.fillText((impactPlayer?.player_name ?? "AGUARDANDO EVENTOS").toUpperCase().slice(0, 22), 387, 494);
+      ctx.fillStyle = "#89a79b";
+      ctx.font = "700 13px Arial";
+      ctx.textAlign = "right";
+      ctx.fillText(impactTeam, 633, 494);
       ctx.fillStyle = "rgba(255,255,255,.10)";
-      ctx.fillRect(387, 505, 246, 54);
+      ctx.fillRect(387, 515, 246, 44);
       ctx.fillStyle = "#25f3a4";
-      ctx.fillRect(387, 505, 246 * impact / 100, 54);
+      ctx.fillRect(387, 515, 246 * impact / 100, 44);
       const disciplineMax = Math.max(1, fouls, yellow, red);
       [[fouls, 492, "#ecfff7"], [yellow, 528, "#ffd447"], [red, 564, "#ff5b62"]].forEach(([value, y, color]) => {
         ctx.fillStyle = color as string;
