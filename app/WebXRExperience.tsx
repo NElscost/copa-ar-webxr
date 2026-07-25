@@ -562,8 +562,16 @@ export function WebXRExperience() {
     };
 
     const isGoalEvent = (event?: TimelineItem) => {
-      const text = eventText(event);
-      return !!event && /(^|\s)GOAL([!\s]|$)/.test(text) && !/GOAL KICK|DISALLOW|CANCEL/.test(text);
+      if (!event) return false;
+      const type = event.item_type?.trim().toUpperCase() ?? "";
+      const title = event.title?.trim().toUpperCase() ?? "";
+      const detail = event.detail?.trim().toUpperCase() ?? "";
+      const text = `${type} ${title} ${detail}`;
+      if (/GOAL KICK|DISALLOW|CANCEL|RESCIND/.test(text)) return false;
+      return event.raw?.is_goal === true
+        || type === "GOAL"
+        || title === "GOAL"
+        || /^GOAL(?:!|\b)/.test(detail);
     };
 
     const isCanonicalGoalEvent = (event?: TimelineItem) => {
@@ -588,6 +596,8 @@ export function WebXRExperience() {
           away = Number(parsed[2]);
         } else if (item.provider_team_id === matchData?.provider_home_team_id) home += 1;
         else if (item.provider_team_id === matchData?.provider_away_team_id) away += 1;
+        else if (matchData?.home_name && eventText(item).includes(matchData.home_name.toUpperCase())) home += 1;
+        else if (matchData?.away_name && eventText(item).includes(matchData.away_name.toUpperCase())) away += 1;
       }
       return { home, away };
     };
@@ -998,8 +1008,9 @@ export function WebXRExperience() {
       const timeline = timelineRef.current.filter((item) => item.minute != null);
       const maxMinute = Math.max(90, ...timeline.map((item) => item.minute ?? 0));
       const matchMinute = ((nowSeconds - playbackStartedAt) * 2) % (maxMinute + 4);
-      if (matchMinute < previousReplayMinute) triggeredGoalKeys.clear();
-      previousReplayMinute = matchMinute;
+      const replayWrapped = matchMinute < previousReplayMinute;
+      const frameStartMinute = replayWrapped ? -1 : previousReplayMinute;
+      if (replayWrapped) triggeredGoalKeys.clear();
       let nextIndex = timeline.findIndex((item) => (item.minute ?? 0) > matchMinute);
       if (nextIndex < 0) nextIndex = timeline.length;
       const current = timeline[Math.max(0, nextIndex - 1)];
@@ -1062,14 +1073,18 @@ export function WebXRExperience() {
         if (/SUBSTIT/.test(eventText(current)) && (current.provider_player_id || current.provider_related_player_id)) {
           showSubstitution(current, nowSeconds);
         }
-        if (isCanonicalGoalEvent(current)) {
-          const goalKey = `${current.minute}-${current.result ?? ""}-${current.provider_team_id ?? eventText(current)}`;
+      }
+      timeline
+        .filter((item) => isCanonicalGoalEvent(item))
+        .filter((item) => (item.minute ?? -1) > frameStartMinute && (item.minute ?? 999) <= matchMinute)
+        .forEach((goal) => {
+          const goalKey = `${goal.minute}-${goal.result ?? ""}-${goal.provider_team_id ?? eventText(goal)}`;
           if (!triggeredGoalKeys.has(goalKey)) {
             triggeredGoalKeys.add(goalKey);
-            spawnGoalCelebration(current, matchData, nowSeconds);
+            spawnGoalCelebration(goal, matchData, nowSeconds);
           }
-        }
-      }
+        });
+      previousReplayMinute = matchMinute;
       const substitutionCard = pitch.userData.substitutionCard as THREE.Mesh;
       if (substitutionCard.visible) {
         substitutionCard.scale.lerp(new THREE.Vector3(1, 1, 1), 0.12);
