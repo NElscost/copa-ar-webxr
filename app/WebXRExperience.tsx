@@ -240,8 +240,8 @@ function createPitch() {
   group.add(ball);
 
   const scoreCanvas = document.createElement("canvas");
-  scoreCanvas.width = 1024;
-  scoreCanvas.height = 640;
+  scoreCanvas.width = 1536;
+  scoreCanvas.height = 960;
   const scoreTexture = new THREE.CanvasTexture(scoreCanvas);
   scoreTexture.colorSpace = THREE.SRGBColorSpace;
   const scoreBoard = new THREE.Mesh(
@@ -253,8 +253,8 @@ function createPitch() {
   group.add(scoreBoard);
 
   const substitutionCanvas = document.createElement("canvas");
-  substitutionCanvas.width = 1024;
-  substitutionCanvas.height = 360;
+  substitutionCanvas.width = 2048;
+  substitutionCanvas.height = 720;
   const substitutionTexture = new THREE.CanvasTexture(substitutionCanvas);
   substitutionTexture.colorSpace = THREE.SRGBColorSpace;
   const substitutionCard = new THREE.Mesh(
@@ -512,6 +512,79 @@ export function WebXRExperience() {
 
     const pitch = createPitch();
     scene.add(pitch);
+    const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    [
+      pitch.userData.scoreTexture,
+      pitch.userData.substitutionTexture,
+      pitch.userData.goalTexture,
+    ].forEach((texture: THREE.CanvasTexture | undefined) => {
+      if (!texture) return;
+      texture.anisotropy = maxAnisotropy;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+    });
+
+    const handGeometry = new THREE.SphereGeometry(1, 10, 8);
+    const virtualHands = [0x65c9ff, 0x25f3a4].map((color) => {
+      const hand = new THREE.InstancedMesh(
+        handGeometry,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, depthWrite: false }),
+        25,
+      );
+      hand.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      hand.userData.capacity = 25;
+      hand.frustumCulled = false;
+      hand.visible = false;
+      scene.add(hand);
+      return hand;
+    });
+    const handMatrix = new THREE.Matrix4();
+    const handPosition = new THREE.Vector3();
+    const handRotation = new THREE.Quaternion();
+    const handScale = new THREE.Vector3();
+    const playerWorldPosition = new THREE.Vector3();
+
+    const updateVirtualHands = (frame: any) => {
+      virtualHands.forEach((hand) => { hand.visible = false; });
+      if (!xrSession || !referenceSpace || !frame) return;
+      const fingertipPositions: THREE.Vector3[] = [];
+      for (const inputSource of Array.from(xrSession.inputSources ?? []) as any[]) {
+        if (!inputSource.hand) continue;
+        const handIndex = inputSource.handedness === "right" ? 1 : 0;
+        const handMesh = virtualHands[handIndex];
+        let jointIndex = 0;
+        for (const jointSpace of Array.from(inputSource.hand.values()) as any[]) {
+          if (jointIndex >= handMesh.userData.capacity) break;
+          const pose = frame.getJointPose(jointSpace, referenceSpace);
+          if (!pose) continue;
+          handPosition.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z);
+          handRotation.set(
+            pose.transform.orientation.x,
+            pose.transform.orientation.y,
+            pose.transform.orientation.z,
+            pose.transform.orientation.w,
+          );
+          const radius = Math.max(0.005, pose.radius ?? 0.008);
+          handScale.setScalar(radius);
+          handMatrix.compose(handPosition, handRotation, handScale);
+          handMesh.setMatrixAt(jointIndex, handMatrix);
+          if (jointSpace.jointName === "index-finger-tip") fingertipPositions.push(handPosition.clone());
+          jointIndex += 1;
+        }
+        handMesh.count = Math.max(1, jointIndex);
+        handMesh.instanceMatrix.needsUpdate = true;
+        handMesh.visible = jointIndex > 0;
+      }
+      const players = pitch.userData.players as THREE.Group[];
+      players.forEach((player) => {
+        const label = player.userData.label as THREE.Sprite;
+        if (!label) return;
+        player.getWorldPosition(playerWorldPosition);
+        const hovered = fingertipPositions.some((tip) => tip.distanceTo(playerWorldPosition) < 0.075);
+        label.scale.set(hovered ? 0.17 : 0.14, hovered ? 0.043 : 0.035, 1);
+        (label.material as THREE.SpriteMaterial).opacity = hovered ? 1 : 0.88;
+      });
+    };
 
     const previewFloor = new THREE.Mesh(
       new THREE.CircleGeometry(1.15, 64),
@@ -547,6 +620,7 @@ export function WebXRExperience() {
     let substitutionVisibleUntil = 0;
     let goalHeadlineVisibleUntil = 0;
     const triggeredGoalKeys = new Set<string>();
+    const triggeredSubstitutionKeys = new Set<string>();
     const teamLogoCache = new Map<string, HTMLImageElement>();
     const playerImageCache = new Map<string, HTMLImageElement>();
     const previousBallPosition = new THREE.Vector3();
@@ -594,6 +668,17 @@ export function WebXRExperience() {
       );
     };
 
+    const isCanonicalSubstitutionEvent = (event?: TimelineItem) => {
+      if (!event || !/SUBSTIT/.test(eventText(event))) return false;
+      if (event.provider_player_id || event.provider_related_player_id) return true;
+      return !timelineRef.current.some((candidate) =>
+        candidate !== event
+        && candidate.minute === event.minute
+        && /SUBSTIT/.test(eventText(candidate))
+        && !!(candidate.provider_player_id || candidate.provider_related_player_id)
+      );
+    };
+
     const playbackScore = (matchData: MatchRow | null, matchMinute: number) => {
       let home = 0;
       let away = 0;
@@ -616,6 +701,7 @@ export function WebXRExperience() {
       const texture = pitch.userData.scoreTexture as THREE.CanvasTexture;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      ctx.setTransform(1.5, 0, 0, 1.5, 0, 0);
       const wrappedText = (text: string, x: number, y: number, maxWidth: number, maxLines = 2) => {
         let fontSize = 25;
         const words = text.split(/\s+/);
@@ -1006,6 +1092,7 @@ export function WebXRExperience() {
       const texture = pitch.userData.substitutionTexture as THREE.CanvasTexture;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
       const byID = (id: string | null) => lineupRef.current.find((player) => player.provider_player_id === id);
       const incoming = byID(event.provider_player_id);
       const outgoing = byID(event.provider_related_player_id);
@@ -1100,6 +1187,7 @@ export function WebXRExperience() {
         });
         pitch.userData.goalSweeps = [];
         triggeredGoalKeys.clear();
+        triggeredSubstitutionKeys.clear();
         previousBallPosition.set(0, 0, 0);
       }
       const matchData = matchRef.current;
@@ -1108,7 +1196,10 @@ export function WebXRExperience() {
       const matchMinute = ((nowSeconds - playbackStartedAt) * 2) % (maxMinute + 4);
       const replayWrapped = matchMinute < previousReplayMinute;
       const frameStartMinute = replayWrapped ? -1 : previousReplayMinute;
-      if (replayWrapped) triggeredGoalKeys.clear();
+      if (replayWrapped) {
+        triggeredGoalKeys.clear();
+        triggeredSubstitutionKeys.clear();
+      }
       let nextIndex = timeline.findIndex((item) => (item.minute ?? 0) > matchMinute);
       if (nextIndex < 0) nextIndex = timeline.length;
       const current = timeline[Math.max(0, nextIndex - 1)];
@@ -1257,18 +1348,23 @@ export function WebXRExperience() {
         player.rotation.z = Math.sin(phase * 2) * 0.08;
       });
 
-      const seconds = Math.floor((matchMinute % 1) * 60);
-      const clock = `${Math.floor(matchMinute).toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+      const totalPlaybackSeconds = Math.floor(matchMinute * 60 / 5) * 5;
+      const clock = `${Math.floor(totalPlaybackSeconds / 60).toString().padStart(2, "0")}:${(totalPlaybackSeconds % 60).toString().padStart(2, "0")}`;
       const score = playbackScore(matchData, matchMinute);
       drawScoreboard(matchData, clock, current, matchMinute, score);
 
       const currentSignature = current ? `${current.minute}-${current.sort_order}-${current.provider_player_id}-${eventText(current)}` : "";
-      if (currentSignature && currentSignature !== lastPlaybackEventSignature) {
-        lastPlaybackEventSignature = currentSignature;
-        if (/SUBSTIT/.test(eventText(current)) && (current.provider_player_id || current.provider_related_player_id)) {
-          showSubstitution(current, nowSeconds);
-        }
-      }
+      if (currentSignature) lastPlaybackEventSignature = currentSignature;
+      timeline
+        .filter((item) => isCanonicalSubstitutionEvent(item))
+        .filter((item) => (item.minute ?? -1) > frameStartMinute && (item.minute ?? 999) <= matchMinute)
+        .forEach((substitution) => {
+          const substitutionKey = `${substitution.minute}-${substitution.provider_player_id ?? ""}-${substitution.provider_related_player_id ?? ""}-${eventText(substitution)}`;
+          if (!triggeredSubstitutionKeys.has(substitutionKey)) {
+            triggeredSubstitutionKeys.add(substitutionKey);
+            showSubstitution(substitution, nowSeconds);
+          }
+        });
       timeline
         .filter((item) => isCanonicalGoalEvent(item))
         .filter((item) => (item.minute ?? -1) > frameStartMinute && (item.minute ?? 999) <= matchMinute)
@@ -1395,9 +1491,11 @@ export function WebXRExperience() {
           }
         }
       } else {
+        virtualHands.forEach((hand) => { hand.visible = false; });
         previewAngle += 0.0025;
         pitch.rotation.y = -0.18 + Math.sin(previewAngle) * 0.05;
       }
+      updateVirtualHands(frame);
       updatePlayback(time / 1000);
       renderer.render(scene, camera);
     });
@@ -1413,6 +1511,8 @@ export function WebXRExperience() {
       window.removeEventListener("resize", resize);
       controller.removeEventListener("select", placePitch);
       renderer.setAnimationLoop(null);
+      handGeometry.dispose();
+      virtualHands.forEach((hand) => (hand.material as THREE.Material).dispose());
       renderer.dispose();
       mount.removeChild(renderer.domElement);
     };
