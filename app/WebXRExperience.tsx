@@ -525,10 +525,11 @@ export function WebXRExperience() {
     });
 
     const handGeometry = new THREE.SphereGeometry(1, 10, 8);
-    const virtualHands = [0x65c9ff, 0x25f3a4].map((color) => {
+    const handColors = [0xd9f3ff, 0xdfffee];
+    const virtualHands = handColors.map((color) => {
       const hand = new THREE.InstancedMesh(
         handGeometry,
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.20, depthWrite: false }),
         25,
       );
       hand.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -538,20 +539,81 @@ export function WebXRExperience() {
       scene.add(hand);
       return hand;
     });
+    const handBoneGeometry = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
+    const virtualHandBones = handColors.map((color) => {
+      const bones = new THREE.InstancedMesh(
+        handBoneGeometry,
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.30,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+        24,
+      );
+      bones.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      bones.frustumCulled = false;
+      bones.visible = false;
+      scene.add(bones);
+      return bones;
+    });
+    const palmGeometry = new THREE.SphereGeometry(1, 16, 10);
+    const virtualPalms = handColors.map((color) => {
+      const palm = new THREE.Mesh(
+        palmGeometry,
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.18,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        }),
+      );
+      palm.visible = false;
+      scene.add(palm);
+      return palm;
+    });
+    const handConnections: Array<[string, string]> = [
+      ["wrist", "thumb-metacarpal"], ["thumb-metacarpal", "thumb-phalanx-proximal"],
+      ["thumb-phalanx-proximal", "thumb-phalanx-distal"], ["thumb-phalanx-distal", "thumb-tip"],
+      ["wrist", "index-finger-metacarpal"], ["index-finger-metacarpal", "index-finger-phalanx-proximal"],
+      ["index-finger-phalanx-proximal", "index-finger-phalanx-intermediate"],
+      ["index-finger-phalanx-intermediate", "index-finger-phalanx-distal"], ["index-finger-phalanx-distal", "index-finger-tip"],
+      ["wrist", "middle-finger-metacarpal"], ["middle-finger-metacarpal", "middle-finger-phalanx-proximal"],
+      ["middle-finger-phalanx-proximal", "middle-finger-phalanx-intermediate"],
+      ["middle-finger-phalanx-intermediate", "middle-finger-phalanx-distal"], ["middle-finger-phalanx-distal", "middle-finger-tip"],
+      ["wrist", "ring-finger-metacarpal"], ["ring-finger-metacarpal", "ring-finger-phalanx-proximal"],
+      ["ring-finger-phalanx-proximal", "ring-finger-phalanx-intermediate"],
+      ["ring-finger-phalanx-intermediate", "ring-finger-phalanx-distal"], ["ring-finger-phalanx-distal", "ring-finger-tip"],
+      ["wrist", "pinky-finger-metacarpal"], ["pinky-finger-metacarpal", "pinky-finger-phalanx-proximal"],
+      ["pinky-finger-phalanx-proximal", "pinky-finger-phalanx-intermediate"],
+      ["pinky-finger-phalanx-intermediate", "pinky-finger-phalanx-distal"], ["pinky-finger-phalanx-distal", "pinky-finger-tip"],
+    ];
     const handMatrix = new THREE.Matrix4();
     const handPosition = new THREE.Vector3();
     const handRotation = new THREE.Quaternion();
     const handScale = new THREE.Vector3();
+    const boneDirection = new THREE.Vector3();
+    const boneMidpoint = new THREE.Vector3();
+    const boneRotation = new THREE.Quaternion();
+    const upAxis = new THREE.Vector3(0, 1, 0);
     const playerWorldPosition = new THREE.Vector3();
 
     const updateVirtualHands = (frame: any) => {
       virtualHands.forEach((hand) => { hand.visible = false; });
+      virtualHandBones.forEach((bones) => { bones.visible = false; });
+      virtualPalms.forEach((palm) => { palm.visible = false; });
       if (!xrSession || !referenceSpace || !frame) return;
       const fingertipPositions: THREE.Vector3[] = [];
       for (const inputSource of Array.from(xrSession.inputSources ?? []) as any[]) {
         if (!inputSource.hand) continue;
         const handIndex = inputSource.handedness === "right" ? 1 : 0;
         const handMesh = virtualHands[handIndex];
+        const boneMesh = virtualHandBones[handIndex];
+        const palmMesh = virtualPalms[handIndex];
+        const jointPositions = new Map<string, THREE.Vector3>();
+        let wristRotation: THREE.Quaternion | null = null;
         let jointIndex = 0;
         for (const jointSpace of Array.from(inputSource.hand.values()) as any[]) {
           if (jointIndex >= handMesh.userData.capacity) break;
@@ -568,12 +630,43 @@ export function WebXRExperience() {
           handScale.setScalar(radius);
           handMatrix.compose(handPosition, handRotation, handScale);
           handMesh.setMatrixAt(jointIndex, handMatrix);
+          if (jointSpace.jointName) jointPositions.set(jointSpace.jointName, handPosition.clone());
+          if (jointSpace.jointName === "wrist") wristRotation = handRotation.clone();
           if (jointSpace.jointName === "index-finger-tip") fingertipPositions.push(handPosition.clone());
           jointIndex += 1;
         }
         handMesh.count = Math.max(1, jointIndex);
         handMesh.instanceMatrix.needsUpdate = true;
         handMesh.visible = jointIndex > 0;
+        let boneIndex = 0;
+        handConnections.forEach(([fromName, toName]) => {
+          const from = jointPositions.get(fromName);
+          const to = jointPositions.get(toName);
+          if (!from || !to) return;
+          boneDirection.subVectors(to, from);
+          const length = boneDirection.length();
+          if (length <= 0.001) return;
+          boneMidpoint.addVectors(from, to).multiplyScalar(0.5);
+          boneRotation.setFromUnitVectors(upAxis, boneDirection.normalize());
+          handScale.set(0.0065, length, 0.0065);
+          handMatrix.compose(boneMidpoint, boneRotation, handScale);
+          boneMesh.setMatrixAt(boneIndex, handMatrix);
+          boneIndex += 1;
+        });
+        boneMesh.count = Math.max(1, boneIndex);
+        boneMesh.instanceMatrix.needsUpdate = true;
+        boneMesh.visible = boneIndex > 0;
+        const palmPoints = ["wrist", "index-finger-metacarpal", "middle-finger-metacarpal", "ring-finger-metacarpal", "pinky-finger-metacarpal"]
+          .map((name) => jointPositions.get(name))
+          .filter((point): point is THREE.Vector3 => !!point);
+        if (palmPoints.length >= 4) {
+          palmMesh.position.set(0, 0, 0);
+          palmPoints.forEach((point) => palmMesh.position.add(point));
+          palmMesh.position.multiplyScalar(1 / palmPoints.length);
+          palmMesh.quaternion.copy(wristRotation ?? new THREE.Quaternion());
+          palmMesh.scale.set(0.043, 0.013, 0.052);
+          palmMesh.visible = true;
+        }
       }
       const players = pitch.userData.players as THREE.Group[];
       players.forEach((player) => {
@@ -1513,6 +1606,10 @@ export function WebXRExperience() {
       renderer.setAnimationLoop(null);
       handGeometry.dispose();
       virtualHands.forEach((hand) => (hand.material as THREE.Material).dispose());
+      handBoneGeometry.dispose();
+      virtualHandBones.forEach((bones) => (bones.material as THREE.Material).dispose());
+      palmGeometry.dispose();
+      virtualPalms.forEach((palm) => (palm.material as THREE.Material).dispose());
       renderer.dispose();
       mount.removeChild(renderer.domElement);
     };
